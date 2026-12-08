@@ -1,0 +1,76 @@
+using System.IO;
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace BadWolfAudioBot;
+
+internal sealed record AppSettings
+{
+    public bool DarkTheme { get; init; }
+    public double VolumePercent { get; init; } = 100;
+    public string? ProtectedBotToken { get; init; }
+}
+
+// The settings file contains appearance and volume preferences and a DPAPI-protected token.
+// CurrentUser scope binds the secret to the Windows account; never write plaintext.
+internal sealed class SettingsStore
+{
+    private readonly string path;
+
+    public SettingsStore(string? path = null)
+    {
+        this.path = path ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "BadWolfAudioBot", "settings.json");
+    }
+
+    public AppSettings Load()
+    {
+        if (!File.Exists(path)) return new AppSettings();
+        var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path)) ?? new AppSettings();
+        return settings with
+        {
+            VolumePercent = double.IsFinite(settings.VolumePercent)
+                ? Math.Clamp(settings.VolumePercent, 0, 100) : 100
+        };
+    }
+
+    public void Save(AppSettings settings)
+    {
+        string directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        Directory.CreateDirectory(directory);
+        string temporary = Path.Combine(directory, $"settings.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(temporary, JsonSerializer.Serialize(settings));
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    public static string ProtectToken(string token)
+    {
+        byte[] plaintext = Encoding.UTF8.GetBytes(token);
+        try
+        {
+            return Convert.ToBase64String(ProtectedData.Protect(plaintext, null, DataProtectionScope.CurrentUser));
+        }
+        finally { CryptographicOperations.ZeroMemory(plaintext); }
+    }
+
+    [SupportedOSPlatform("windows")]
+    public static string? ReadToken(AppSettings settings)
+    {
+        if (string.IsNullOrEmpty(settings.ProtectedBotToken)) return null;
+        byte[] plaintext = ProtectedData.Unprotect(Convert.FromBase64String(settings.ProtectedBotToken),
+            null, DataProtectionScope.CurrentUser);
+        try { return Encoding.UTF8.GetString(plaintext); }
+        finally { CryptographicOperations.ZeroMemory(plaintext); }
+    }
+}

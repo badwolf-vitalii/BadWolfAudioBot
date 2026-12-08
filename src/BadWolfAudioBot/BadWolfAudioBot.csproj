@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Version>0.3.0</Version>
+    <ApplicationIcon>Assets\BadWolfAudioBot.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets\BadWolfAudioBot.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Upstream PR #3288 fixes DAVE MLS welcome/proposal validation. -->
+    <PackageReference Include="Discord.Net.WebSocket" Version="[3.20.2-nightly.20261111.899]" />
+    <PackageReference Include="Discord.Net.Dave" Version="[3.20.2-nightly.20261111.899]" />
+    <PackageReference Include="Discord.Net.Core" Version="[3.20.2-nightly.20261111.899]" />
+    <PackageReference Include="Discord.Net.Rest" Version="[3.20.2-nightly.20261111.899]" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <PackageReference Include="OpusSharp.Natives" Version="1.6.1.4" />
+    <PackageReference Include="libsodium" Version="1.0.22" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+    <InternalsVisibleTo Include="BadWolfAudioBot.UiTests" />
+  </ItemGroup>
+  <Import Project="VoiceNative.targets" />
+</Project>

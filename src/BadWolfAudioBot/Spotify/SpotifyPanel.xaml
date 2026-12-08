@@ -1,0 +1,108 @@
+<UserControl x:Class="BadWolfAudioBot.Spotify.SpotifyPanel"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Foreground="{DynamicResource InkBrush}" Loaded="Panel_Loaded">
+    <UserControl.Resources>
+        <DataTemplate x:Key="DeviceTemplate">
+            <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}"/>
+        </DataTemplate>
+    </UserControl.Resources>
+    <Grid Margin="12,10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Border Style="{StaticResource CardStyle}" Padding="10" Margin="0,0,0,7">
+            <StackPanel>
+                <DockPanel>
+                    <Button x:Name="PlayButton" DockPanel.Dock="Right" Content="Play first result" Style="{StaticResource PrimaryButtonStyle}"
+                            Click="Play_Click" MinHeight="34" Margin="8,0,0,0"/>
+                    <TextBox x:Name="SearchBox" MinHeight="34" MaxLength="500" KeyDown="Search_KeyDown"
+                             TextChanged="Search_Changed" AutomationProperties.Name="Search tracks"
+                             ToolTip="Enter a song or artist. Authorize the API and choose a device to play the first result."/>
+                </DockPanel>
+                <DockPanel Margin="0,5,0,0">
+                    <TextBlock x:Name="BrowserStatus" Text="Web player not loaded" Style="{StaticResource HintStyle}" VerticalAlignment="Center"/>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Content="Home" Click="OpenSpotify_Click" Padding="8,3" MinHeight="26" Margin="0,0,5,0" ToolTip="Open Spotify inside this window"/>
+                        <Button Content="Reload" Click="ReloadBrowser_Click" Padding="8,3" MinHeight="26" Margin="0"/>
+                    </StackPanel>
+                </DockPanel>
+            </StackPanel>
+        </Border>
+        <Expander x:Name="ApiSettings" Grid.Row="2" Header="Spotify API settings" Foreground="{DynamicResource InkBrush}" Margin="0,0,0,7">
+            <ScrollViewer MaxHeight="160" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Margin="0,6,0,0">
+                <Border Style="{StaticResource CardStyle}" Margin="0,0,0,10" Padding="14,12">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,10">
+                            <Border DockPanel.Dock="Right" Background="{DynamicResource NeutralBadgeBrush}" CornerRadius="5" Padding="8,4">
+                                <TextBlock x:Name="AccountState" Text="NOT CONNECTED" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource MutedBrush}"/>
+                            </Border>
+                            <TextBlock Text="Spotify account" Style="{StaticResource SectionTitleStyle}" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <TextBlock x:Name="ApiAccountText" Text="API account: not verified yet"
+                                   Style="{StaticResource HintStyle}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                        <TextBlock Text="Client ID" Style="{StaticResource FieldLabelStyle}"/>
+                        <DockPanel>
+                            <Button x:Name="ConnectButton" DockPanel.Dock="Right" Style="{StaticResource PrimaryButtonStyle}" Content="Connect Spotify"
+                                    MinHeight="34" Margin="8,0,0,0" Click="Connect_Click"/>
+                            <TextBox x:Name="ClientIdBox" MaxLength="32" MinHeight="34" AutomationProperties.Name="Spotify application Client ID"/>
+                        </DockPanel>
+                        <DockPanel Margin="0,7,0,0">
+                            <Button x:Name="ForgetButton" DockPanel.Dock="Right" Style="{StaticResource DangerButtonStyle}" Content="Forget account" Click="Forget_Click"
+                                    MinHeight="26" Padding="7,3" Margin="8,0,0,0"/>
+                            <TextBlock Text="Authorization is saved encrypted on this Windows account." Style="{StaticResource HintStyle}" VerticalAlignment="Center"/>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+
+                    <Border Style="{StaticResource CardStyle}" Padding="10">
+                        <StackPanel>
+                        <TextBlock Text="Spotify Connect device" Style="{StaticResource FieldLabelStyle}"/>
+                        <DockPanel Margin="0,0,0,12">
+                            <Button x:Name="RefreshButton" DockPanel.Dock="Right" Content="Refresh" Click="Refresh_Click" MinHeight="34" Margin="8,0,0,0"/>
+                            <ComboBox x:Name="DeviceBox" ItemTemplate="{StaticResource DeviceTemplate}" MinHeight="34"
+                                      SelectionChanged="Device_Changed" AutomationProperties.Name="Spotify Connect device"/>
+                        </DockPanel>
+
+
+
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </Expander>
+        <!-- Playback belongs to the main player, not the collapsible API settings.
+             Keep it ahead of the settings and outside the browser's HWND. -->
+        <Border x:Name="PlaybackToolbar" Grid.Row="1" Style="{StaticResource CardStyle}"
+                Padding="10,8" Margin="0,0,0,7">
+            <StackPanel>
+                <DockPanel Margin="0,0,0,7">
+                    <TextBlock x:Name="TrackStatus" DockPanel.Dock="Right" Text="Connect Spotify to get started."
+                               Foreground="{DynamicResource MutedBrush}" FontSize="12" TextTrimming="CharacterEllipsis"
+                               MaxWidth="240" Margin="12,0,0,0" VerticalAlignment="Center"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    <TextBlock x:Name="TrackText" Text="No track information" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                </DockPanel>
+                <UniformGrid x:Name="Transport" Columns="4">
+                    <Button Content="Previous" Tag="Previous" Click="Transport_Click" MinHeight="30"/>
+                    <Button Content="Pause" Tag="Pause" Click="Transport_Click" MinHeight="30"/>
+                    <Button Content="Resume" Tag="Resume" Click="Transport_Click" MinHeight="30"/>
+                    <Button Content="Next" Tag="Next" Click="Transport_Click" MinHeight="30" Margin="0"/>
+                </UniformGrid>
+            </StackPanel>
+        </Border>
+        <Border Grid.Row="3" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+            <wv2:WebView2 x:Name="SpotifyBrowser" AutomationProperties.Name="Embedded Spotify Web Player"/>
+        </Border>
+        <TextBlock Grid.Row="4" x:Name="StatusText" Text="Sign in to the embedded player. Connect the API for play-first-result controls."
+                   Style="{StaticResource HintStyle}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+    </Grid>
+</UserControl>

@@ -1,0 +1,32 @@
+<Project>
+  <!-- Discord.Net does not bundle the DAVE C library. Pin the official release and
+       verify the archive digest before extracting executable code. Keep the cache in obj. -->
+  <!-- Discord.Net.Dave uses the libdave 1.2.x C ABI. Version 1.3.0 changes the
+       argument layout of daveSessionProcessProposals and daveSessionProcessWelcome. -->
+  <PropertyGroup>
+    <_DaveVersion>1.2.2</_DaveVersion>
+    <_DaveUrl>https://github.com/discord/libdave/releases/download/v1.2.2/cpp/libdave-Windows-X64-boringssl.zip</_DaveUrl>
+    <_DaveSha256>65FF3B5C2F0575B31521FEE40EE6375C2CEF877BB75AC6EA02FA9A7CC464D81A</_DaveSha256>
+    <_DaveDir>$(MSBuildProjectDirectory)/$(BaseIntermediateOutputPath)voice-native/libdave-$(_DaveVersion)</_DaveDir>
+    <_DaveArchive>$(_DaveDir)/libdave.zip</_DaveArchive>
+    <_DaveDll>$(_DaveDir)/libdave.dll</_DaveDll>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(_DaveDll)" Link="libdave.dll" TargetPath="libdave.dll"
+          CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" Visible="false" />
+  </ItemGroup>
+  <Target Name="PrepareDiscordDaveNative" BeforeTargets="PrepareForBuild"
+          Condition="'$(DesignTimeBuild)' != 'true'">
+    <MakeDir Directories="$(_DaveDir)" />
+    <DownloadFile SourceUrl="$(_DaveUrl)" DestinationFolder="$(_DaveDir)"
+                  DestinationFileName="libdave.zip" Condition="!Exists('$(_DaveArchive)')" />
+    <VerifyFileHash File="$(_DaveArchive)" Hash="$(_DaveSha256)" Algorithm="SHA256" />
+    <Unzip SourceFiles="$(_DaveArchive)" DestinationFolder="$(_DaveDir)/extracted" />
+    <ItemGroup>
+      <_DaveCandidates Include="$(_DaveDir)/extracted/**/libdave.dll" />
+    </ItemGroup>
+    <Error Condition="'@(_DaveCandidates->Count())' != '1'"
+           Text="Expected exactly one libdave.dll in the official Windows x64 archive." />
+    <Copy SourceFiles="@(_DaveCandidates)" DestinationFiles="$(_DaveDll)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

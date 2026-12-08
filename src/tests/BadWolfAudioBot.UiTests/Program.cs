@@ -1,0 +1,455 @@
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Diagnostics;
+using System.Windows.Interop;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using BadWolfAudioBot;
+
+internal static class Program
+{
+    [STAThread]
+    public static void Main(string[] args)
+    {
+        if (args.Length == 1 && args[0] == "--startup-spotify")
+        {
+            RunStartupSpotifyTest();
+            return;
+        }
+        if (args.Length == 1 && args[0] == "--diagnostic-browser")
+        {
+            RunDiagnosticBrowserTest();
+            return;
+        }
+        string directory = Path.Combine(Path.GetTempPath(), "BadWolfAudioBot.UiTests", Guid.NewGuid().ToString("N"));
+        string path = Path.Combine(directory, "settings.json");
+        var store = new SettingsStore(path);
+        string? environmentToken = Environment.GetEnvironmentVariable("DISCORD_BOT_TOKEN");
+        Environment.SetEnvironmentVariable("DISCORD_BOT_TOKEN", null);
+        const string dummy = "non-secret-ui-smoke-test-token";
+        try
+        {
+            store.Save(new AppSettings { DarkTheme = true, ProtectedBotToken = SettingsStore.ProtectToken(dummy), VolumePercent = 24 });
+            var app = new App();
+            app.InitializeComponent();
+            app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var spotifyStore = new BadWolfAudioBot.Spotify.SettingsStore(Path.Combine(directory, "spotify-settings.json"));
+            const string clientId = "0123456789abcdef0123456789abcdef";
+            spotifyStore.Save(new BadWolfAudioBot.Spotify.ControllerSettings { ClientId = clientId, DarkTheme = false });
+            var window = new MainWindow(store, spotifyStore);
+            var password = Find<PasswordBox>(window, "TokenBox");
+            var toggle = Find<Button>(window, "ThemeToggle");
+            var source = Find<ComboBox>(window, "SourceBox");
+            var slider = Find<Slider>(window, "VolumeSlider");
+            var level = Find<ProgressBar>(window, "LevelBar");
+
+            Check(typeof(MainWindow).Assembly.GetName().Version?.ToString(3) == "0.3.0",
+                "application assembly version");
+            Check(window.Icon is BitmapSource { PixelWidth: >= 16, PixelHeight: >= 16 },
+                "custom WPF window icon loaded");
+            using (var iconStream = Application.GetResourceStream(new Uri(
+                "pack://application:,,,/BadWolfAudioBot;component/Assets/BadWolfAudioBot.ico"))?.Stream
+                ?? throw new Exception("Missing embedded application icon"))
+            using (var reader = new BinaryReader(iconStream))
+            {
+                Check(reader.ReadUInt16() == 0 && reader.ReadUInt16() == 1, "valid ICO resource");
+                int count = reader.ReadUInt16();
+                var sizes = new List<int>();
+                for (int i = 0; i < count; i++)
+                {
+                    int width = reader.ReadByte();
+                    int height = reader.ReadByte();
+                    Check(width == height, "square icon frame");
+                    sizes.Add(width == 0 ? 256 : width);
+                    reader.ReadBytes(6);
+                    uint length = reader.ReadUInt32(), offset = reader.ReadUInt32();
+                    Check(length > 0 && (long)offset + length <= iconStream.Length, "valid ICO frame boundaries");
+                }
+                Check(sizes.SequenceEqual(new[] { 16, 24, 32, 48, 64, 128, 256 }), "all Windows icon sizes embedded");
+            }
+            Check(password.Password == dummy, "saved token loaded into password field");
+            Check(slider.Value == 24 && Find<TextBlock>(window, "VolumeText").Text == "24%",
+                "saved volume loaded into slider and label");
+            CheckSourceSelection();
+            Check(ColorOf(window.Background) == Color.FromRgb(0x10, 0x17, 0x22), "saved dark theme loaded");
+            Check(!Find<Button>(window, "StartButton").IsEnabled, "start disabled offline");
+            Check(Find<Button>(window, "TestWindowAudioButton").IsEnabled ==
+                OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348), "window audio diagnostic available on supported Windows");
+            var diagnostic = new WebViewAudioDiagnosticWindow();
+            var diagnosticBrowser = (Microsoft.Web.WebView2.Wpf.WebView2)diagnostic.FindName("TestBrowser");
+            Check(diagnosticBrowser.CreationProperties.UserDataFolder == WebViewAudioDiagnosticWindow.TestProfilePath &&
+                diagnosticBrowser.CreationProperties.UserDataFolder != BadWolfAudioBot.Spotify.SpotifyPanel.BrowserProfilePath,
+                "diagnostic uses a separate browser profile");
+            Check(diagnosticBrowser.Source is null && WebViewAudioDiagnosticWindow.LocalPage.Contains("440") &&
+                !WebViewAudioDiagnosticWindow.LocalPage.Contains("https://"), "diagnostic is local and initializes lazily");
+            var playTone = Find<Button>(diagnostic, "PlayToneButton");
+            Check(playTone.Content.Equals("Play test tone") && playTone.Visibility == Visibility.Visible &&
+                !playTone.IsEnabled, "native test button visible before browser initialization");
+            diagnosticBrowser.Dispose();
+
+            ApplyLayout(window);
+            var headerTabs = Find<FrameworkElement>(window, "HeaderTabs");
+            var identity = Find<FrameworkElement>(window, "AppIdentity");
+            var header = Find<FrameworkElement>(window, "CompactHeader");
+            var version = Find<TextBlock>(window, "VersionText");
+            Check(ReferenceEquals(identity.Parent, headerTabs.Parent) &&
+                ReferenceEquals(toggle.Parent, headerTabs.Parent), "identity, tabs and theme switch share one header row");
+            Check(header.ActualHeight <= 48 && version.Text == "v0.3.0", "compact header and updated version visible");
+            var root = (FrameworkElement)window.Content;
+            root.Measure(new Size(580, 600));
+            root.Arrange(new Rect(0, 0, 580, 600));
+            root.UpdateLayout();
+            Check(headerTabs.ActualWidth >= 192 &&
+                identity.TranslatePoint(new Point(identity.ActualWidth, 0), header).X <= headerTabs.TranslatePoint(new Point(), header).X &&
+                headerTabs.TranslatePoint(new Point(headerTabs.ActualWidth, 0), header).X <= toggle.TranslatePoint(new Point(), header).X,
+                "compact header fits the minimum window width without overlapping");
+            ApplyLayout(window);
+            foreach (var control in new Control[] { password, source, slider, level, toggle })
+                control.ApplyTemplate();
+            Check(password.Template.FindName("PART_ContentHost", password) is not null, "password editor template");
+            Check(source.Template.FindName("PART_Popup", source) is not null, "combo box template");
+            Check(slider.Template.FindName("PART_Track", slider) is not null, "volume slider template");
+            Check(level.Template.FindName("PART_Indicator", level) is not null, "level meter template");
+
+            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ApplyLayout(window);
+            Check(!store.Load().DarkTheme && ColorOf(window.Background) == Color.FromRgb(0xF3, 0xF5, 0xF9),
+                "light theme applied and saved");
+            Check(ColorOf(password.Foreground) == Color.FromRgb(0x18, 0x23, 0x38), "password text updates to light palette");
+            Check(SettingsStore.ReadToken(store.Load()) == dummy, "theme switch preserves saved credential");
+
+            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ApplyLayout(window);
+            Check(store.Load().DarkTheme && ColorOf(password.Foreground) == Color.FromRgb(0xE8, 0xED, 0xF6),
+                "dark theme reapplied to controls");
+            var tabs = Find<TabControl>(window, "MainTabs");
+            Check(tabs.Items.Count == 2 && ((TabItem)tabs.Items[0]).Header.Equals("Audio relay")
+                && ((TabItem)tabs.Items[1]).Header.Equals("Spotify"), "one window with exactly two tabs");
+            var host = Find<ContentControl>(window, "SpotifyHost");
+            var spotify = host.Content as BadWolfAudioBot.Spotify.SpotifyPanel
+                ?? throw new Exception("Spotify tab does not contain its controller");
+            tabs.SelectedIndex = 1;
+            ApplyLayout(window);
+            var spotifyId = (TextBox)spotify.FindName("ClientIdBox");
+            var query = (TextBox)spotify.FindName("SearchBox");
+            var browser = spotify.FindName("SpotifyBrowser") as Microsoft.Web.WebView2.Wpf.WebView2
+                ?? throw new Exception("Missing embedded Spotify WebView2");
+            Check(browser.CreationProperties.UserDataFolder ==
+                BadWolfAudioBot.Spotify.SpotifyPanel.BrowserProfilePath, "persistent embedded browser profile");
+            Check(browser.Source is null, "browser initializes only on a loaded window");
+            var connectDevices = (ComboBox)spotify.FindName("DeviceBox");
+            var oldEdge = new BadWolfAudioBot.Spotify.SpotifyDevice("old-edge", "Web Player (Microsoft Edge)", true, "computer");
+            connectDevices.ItemsSource = new[] { oldEdge };
+            connectDevices.SelectedItem = oldEdge;
+            spotify.BeginBrowserNavigation(1);
+            Check(connectDevices.SelectedItem is null && connectDevices.Items.Count == 0,
+                "top-level browser navigation clears cached Connect ID");
+            spotify.BeginBrowserNavigation(2);
+            Check(!spotify.CompleteBrowserNavigation(1, true),
+                "overlapping older navigation cannot mark current page ready");
+            Check(spotify.CompleteBrowserNavigation(2, true) &&
+                !spotify.CompleteBrowserNavigation(2, true), "only latest navigation completion processed once");
+            // No real Spotify authorization in UI tests; no HTTP requests are issued.
+            ((Button)spotify.FindName("ForgetButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var apiSettings = (Expander)spotify.FindName("ApiSettings");
+            var playbackToolbar = (Border)spotify.FindName("PlaybackToolbar");
+            var transport = (Panel)spotify.FindName("Transport");
+            Check(ReferenceEquals(playbackToolbar.Parent, apiSettings.Parent) &&
+                ReferenceEquals(((FrameworkElement)transport.Parent).Parent, playbackToolbar) &&
+                Grid.GetRow(playbackToolbar) < Grid.GetRow(apiSettings),
+                "playback controls are outside and above collapsible API settings");
+            Check(transport.Children.OfType<Button>().Select(b => (string)b.Tag)
+                .SequenceEqual(new[] { "Previous", "Pause", "Resume", "Next" }),
+                "all four playback commands remain available");
+            apiSettings.IsExpanded = false;
+            ApplyLayout(window);
+            Check(transport.Visibility == Visibility.Visible && transport.ActualHeight > 0,
+                "playback toolbar has layout space with settings collapsed");
+            apiSettings.IsExpanded = true;
+            ApplyLayout(window);
+            Check(transport.Visibility == Visibility.Visible && transport.ActualHeight > 0,
+                "playback toolbar has layout space with settings expanded");
+            apiSettings.IsExpanded = false;
+            ApplyLayout(window);
+            Check(spotifyId.Text == clientId, "existing Spotify settings loaded inside main window");
+            Check(ColorOf(spotifyId.Foreground) == Color.FromRgb(0xE8, 0xED, 0xF6), "Spotify uses main dark palette, not its old theme");
+            query.Text = "test query";
+            slider.Value = 42;
+            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ApplyLayout(window);
+            Check(ColorOf(spotifyId.Foreground) == Color.FromRgb(0x18, 0x23, 0x38), "Spotify follows global light theme");
+            Check(spotifyStore.Load().ClientId == clientId, "theme change preserves Spotify settings");
+            Check(Find<Button>(window, "StopButton").Visibility == Visibility.Visible, "global stop control remains visible on Spotify tab");
+            tabs.SelectedIndex = 0;
+            ApplyLayout(window);
+            Check(password.Password == dummy && slider.Value == 42, "audio tab state retained");
+            tabs.SelectedIndex = 1;
+            ApplyLayout(window);
+            Check(ReferenceEquals(host.Content, spotify) && query.Text == "test query" && ReferenceEquals(browser, spotify.FindName("SpotifyBrowser")), "Spotify panel, browser and query retained across tabs");
+            tabs.SelectedIndex = 0;
+            ApplyLayout(window);
+            CloseAndPump(window);
+            Check(store.Load().VolumePercent == 42 && SettingsStore.ReadToken(store.Load()) == dummy &&
+                !store.Load().DarkTheme, "closing saves final volume and preserves token and theme");
+
+            var reopened = new MainWindow(store, spotifyStore);
+            Check(Find<Slider>(reopened, "VolumeSlider").Value == 42 &&
+                Find<TextBlock>(reopened, "VolumeText").Text == "42%", "restart restores final volume");
+            Find<Slider>(reopened, "VolumeSlider").Value = 0;
+            Find<Button>(reopened, "ForgetTokenButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(Find<PasswordBox>(reopened, "TokenBox").Password.Length == 0 &&
+                SettingsStore.ReadToken(store.Load()) is null, "forget removes saved token and clears field");
+            CloseAndPump(reopened);
+            var muted = new MainWindow(store, spotifyStore);
+            Check(Find<Slider>(muted, "VolumeSlider").Value == 0 &&
+                Find<TextBlock>(muted, "VolumeText").Text == "0%", "restart restores muted volume");
+            CloseAndPump(muted);
+            app.Shutdown();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DISCORD_BOT_TOKEN", environmentToken);
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static void CloseAndPump(MainWindow window)
+    {
+        bool closed = false;
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        timer.Tick += (_, _) => frame.Continue = false;
+        window.Closed += (_, _) => { closed = true; frame.Continue = false; };
+        try
+        {
+            timer.Start();
+            window.Close();
+            if (!closed) Dispatcher.PushFrame(frame);
+            Check(closed, "window closes after saving preferences");
+        }
+        finally { timer.Stop(); }
+    }
+
+    private static void CheckSourceSelection()
+    {
+        var started = DateTime.UnixEpoch.AddDays(1);
+        var other = new AudioSource("Another app", null, 20, (nint)200, started);
+        var sameProcessOtherWindow = new AudioSource("Another window of this app", null, 10, (nint)101, started);
+        var own = new AudioSource("BadWolfAudioBot", null, 10, (nint)100, started);
+        var sameTitle = new AudioSource("BadWolfAudioBot", null, 30, (nint)300, started);
+        var device = new AudioSource("Speakers", "endpoint-1");
+        AudioSource[] windows = [other, sameProcessOtherWindow, sameTitle, own];
+        Check(AudioSource.SelectAfterRefresh(windows, null, 10, (nint)100) == own,
+            "default selects exact main window of current instance");
+        Check(AudioSource.SelectAfterRefresh(windows, other, 10, (nint)100) == other,
+            "refresh preserves manually selected window");
+        Check(AudioSource.SelectAfterRefresh(windows, other with { ProcessStartedUtc = DateTime.UnixEpoch }, 10, (nint)100) == own,
+            "stale window identity falls back to own window");
+        Check(AudioSource.SelectAfterRefresh(windows, device, 10, (nint)100) == own,
+            "switching to window mode defaults to own window");
+        Check(AudioSource.SelectAfterRefresh([other, sameProcessOtherWindow, sameTitle], null, 10, (nint)100) is null,
+            "no unrelated window automatically selected");
+        Check(AudioSource.SelectAfterRefresh([device], own, 10, (nint)100) is null &&
+            AudioSource.SelectAfterRefresh([device], device, 10, (nint)100) == device,
+            "output device mode does not auto-select a new endpoint");
+    }
+
+    // Real main-window startup with a hidden WebView2 and fake personal API.
+    // The local page and isolated profile do not contact Spotify.
+    private static void RunStartupSpotifyTest()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "BadWolfAudioBot.UiTests", Guid.NewGuid().ToString("N"));
+        var app = new App();
+        app.InitializeComponent();
+        app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        var spotifyStore = new BadWolfAudioBot.Spotify.SettingsStore(Path.Combine(directory, "spotify-settings.json"));
+        spotifyStore.Save(new BadWolfAudioBot.Spotify.ControllerSettings
+        {
+            ClientId = "0123456789abcdef0123456789abcdef",
+            ProtectedRefreshToken = BadWolfAudioBot.Spotify.SettingsStore.Protect("fake-startup-refresh-token")
+        });
+        var handler = new StartupSpotifyHandler();
+        var spotify = new BadWolfAudioBot.Spotify.SpotifyPanel(spotifyStore, new HttpClient(handler),
+            Path.Combine(directory, "browser-profile"), "about:blank");
+        var window = new MainWindow(new SettingsStore(Path.Combine(directory, "settings.json")), spotifyStore, spotify);
+        var tabs = Find<TabControl>(window, "MainTabs");
+        var browser = (Microsoft.Web.WebView2.Wpf.WebView2)spotify.FindName("SpotifyBrowser");
+        var devices = (ComboBox)spotify.FindName("DeviceBox");
+        var refresh = (Button)spotify.FindName("RefreshButton");
+        try
+        {
+            window.Show();
+            Check(tabs.SelectedIndex == 0 && !spotify.IsVisible, "starts on Audio relay without showing Spotify");
+            PumpUntil(() => browser.CoreWebView2 is not null &&
+                devices.SelectedItem is BadWolfAudioBot.Spotify.SpotifyDevice && refresh.IsEnabled,
+                TimeSpan.FromSeconds(45), "hidden Spotify initialization and automatic discovery: " +
+                    ((TextBlock)spotify.FindName("StatusText")).Text);
+            Check(tabs.SelectedIndex == 0 && !spotify.IsVisible && spotify.IsLoaded,
+                "hidden Spotify panel is attached and loaded at startup");
+            Check(devices.SelectedItem is BadWolfAudioBot.Spotify.SpotifyDevice device && device.Id == "startup-edge",
+                "automatically selects browser after delayed registration");
+            Check(handler.Tokens == 1 && handler.Devices == 2 && handler.Playback == 1 && handler.Profiles == 1,
+                "one initial refresh and one bounded delayed device discovery");
+            var core = browser.CoreWebView2;
+            tabs.SelectedIndex = 1;
+            window.UpdateLayout();
+            Check(spotify.IsVisible && browser.IsVisible, "Spotify becomes visible on selection");
+            tabs.SelectedIndex = 0;
+            window.UpdateLayout();
+            Check(!spotify.IsVisible && ReferenceEquals(browser.CoreWebView2, core),
+                "tab switching hides but retains the browser");
+            var elapsed = Stopwatch.StartNew();
+            PumpUntil(() => elapsed.Elapsed >= TimeSpan.FromSeconds(1.2), TimeSpan.FromSeconds(5),
+                "dispatcher remains responsive after switching tabs");
+            Check(handler.Tokens == 1 && handler.Devices == 2 && handler.Playback == 1 && handler.Profiles == 1,
+                "switching tabs does not trigger duplicate refresh");
+        }
+        finally
+        {
+            CloseAndPump(window);
+            app.Shutdown();
+            try { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static void PumpUntil(Func<bool> condition, TimeSpan timeout, string description)
+    {
+        var frame = new DispatcherFrame();
+        var elapsed = Stopwatch.StartNew();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        timer.Tick += (_, _) =>
+        {
+            if (condition() || elapsed.Elapsed >= timeout) frame.Continue = false;
+        };
+        try
+        {
+            if (!condition())
+            {
+                timer.Start();
+                Dispatcher.PushFrame(frame);
+            }
+            Check(condition(), description);
+        }
+        finally { timer.Stop(); }
+    }
+
+    private sealed class StartupSpotifyHandler : HttpMessageHandler
+    {
+        internal int Tokens, Devices, Playback, Profiles;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            string url = request.RequestUri?.AbsoluteUri ?? "";
+            HttpStatusCode status = HttpStatusCode.OK;
+            string body;
+            switch (url)
+            {
+                case "https://accounts.spotify.com/api/token" when request.Method == HttpMethod.Post:
+                    Tokens++;
+                    body = """{"access_token":"fake-access","expires_in":3600,"scope":"user-read-playback-state user-modify-playback-state"}""";
+                    break;
+                case "https://api.spotify.com/v1/me/player/devices" when request.Method == HttpMethod.Get:
+                    Devices++;
+                    body = Devices == 1 ? """{"devices":[]}""" :
+                        """{"devices":[{"id":"startup-edge","name":"Web Player (Microsoft Edge)","type":"computer","is_active":false}]}""";
+                    break;
+                case "https://api.spotify.com/v1/me/player" when request.Method == HttpMethod.Get:
+                    Playback++;
+                    status = HttpStatusCode.NoContent;
+                    body = "";
+                    break;
+                case "https://api.spotify.com/v1/me" when request.Method == HttpMethod.Get:
+                    Profiles++;
+                    body = """{"display_name":"Test account"}""";
+                    break;
+                default: throw new InvalidOperationException("Unexpected startup API request: " + request.Method);
+            }
+            return Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    // Real WebView2 navigation regression, independent of Spotify, Discord and
+    // audio hardware. The ordinary UI suite does not initialize the runtime.
+    private static void RunDiagnosticBrowserTest()
+    {
+        string profile = Path.Combine(Path.GetTempPath(), "BadWolfAudioBot.UiTests", Guid.NewGuid().ToString("N"));
+        var app = new App();
+        app.InitializeComponent();
+        app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        var dialog = new WebViewAudioDiagnosticWindow(profile);
+        var button = Find<Button>(dialog, "PlayToneButton");
+        var result = Find<TextBlock>(dialog, "ResultText");
+        var frame = new DispatcherFrame();
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        timer.Tick += (_, _) =>
+        {
+            if (button.IsEnabled || elapsed.Elapsed >= TimeSpan.FromSeconds(30))
+                frame.Continue = false;
+        };
+        try
+        {
+            dialog.Show();
+            timer.Start();
+            Dispatcher.PushFrame(frame);
+            Check(button.IsVisible && button.IsEnabled, "real local browser page loaded: " + result.Text);
+            Check(result.Text.StartsWith("Ready.", StringComparison.Ordinal), "readiness shown after browser controls verified");
+            using var owner = Process.GetCurrentProcess();
+            var view = (Microsoft.Web.WebView2.Wpf.WebView2)dialog.FindName("TestBrowser");
+            int browserPid = checked((int)view.CoreWebView2.BrowserProcessId);
+            var hostSource = new AudioSource("test", null, owner.Id, new WindowInteropHelper(dialog).Handle,
+                owner.StartTime.ToUniversalTime());
+            var browserSource = hostSource.WithCaptureRoot(browserPid);
+            Check(hostSource.IsSameWindow() && hostSource.TargetProcessId == owner.Id, "ordinary window retains host process");
+            Check(browserPid != owner.Id && browserSource.TargetProcessId == browserPid &&
+                browserSource.ProcessId == owner.Id && browserSource.IsSameWindow(), "browser audio root and window owner are independently validated");
+            Check(!(browserSource with { CaptureRootStartedUtc = DateTime.UnixEpoch }).IsSameWindow(),
+                "reject stale audio process identity");
+            Check(new AudioSource("device", "device-id").IsSameWindow(), "device source is unchanged");
+        }
+        finally
+        {
+            timer.Stop();
+            dialog.Close();
+            app.Shutdown();
+            try { if (Directory.Exists(profile)) Directory.Delete(profile, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static T Find<T>(Window window, string name) where T : FrameworkElement =>
+        window.FindName(name) as T ??
+        (window is MainWindow && window.FindName("MainTabs") is TabControl tabs
+            ? tabs.Template.FindName(name, tabs) as T : null)
+        ?? throw new Exception($"Missing UI element: {name}");
+
+    private static void ApplyLayout(MainWindow window)
+    {
+        var root = (FrameworkElement)window.Content;
+        root.Measure(new Size(750, 580));
+        root.Arrange(new Rect(0, 0, 750, 580));
+        root.UpdateLayout();
+    }
+
+    private static Color ColorOf(Brush brush) => ((SolidColorBrush)brush).Color;
+
+    private static void Check(bool condition, string name)
+    {
+        if (!condition) throw new Exception($"FAIL: {name}");
+        Console.WriteLine($"PASS: {name}");
+    }
+}

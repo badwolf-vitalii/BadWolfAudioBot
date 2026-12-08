@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../BadWolfAudioBot/PcmBuffer.cs" Link="PcmBuffer.cs" />
+    <Compile Include="../../BadWolfAudioBot/NativeVoiceDependencies.cs" Link="NativeVoiceDependencies.cs" />
+    <Compile Include="../../BadWolfAudioBot/GuardedUdpSocket.cs" Link="GuardedUdpSocket.cs" />
+    <PackageReference Include="Discord.Net.WebSocket" Version="[3.20.2-nightly.20261111.899]" />
+    <PackageReference Include="Discord.Net.Dave" Version="[3.20.2-nightly.20261111.899]" />
+    <PackageReference Include="Discord.Net.Core" Version="[3.20.2-nightly.20261111.899]" />
+    <PackageReference Include="Discord.Net.Rest" Version="[3.20.2-nightly.20261111.899]" />
+    <Compile Include="../../BadWolfAudioBot/SettingsStore.cs" Link="SettingsStore.cs" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+</Project>

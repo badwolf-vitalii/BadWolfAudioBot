@@ -1,0 +1,522 @@
+using System.IO;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+
+namespace BadWolfAudioBot.Spotify;
+
+public partial class SpotifyPanel : UserControl
+{
+    private readonly SettingsStore store;
+    private readonly HttpClient http;
+    private readonly string initialPage;
+    private readonly CancellationTokenSource shutdown = new();
+    private ControllerSettings settings = new();
+    private SpotifyApi? api;
+    private SpotifyApi? identifiedApi;
+    private SpotifyDevice? preferredDevice;
+    private bool updatingDevices, browserNavigating, automaticRefreshPending, automaticRefreshQueued;
+    private ulong? navigationId;
+    private long deviceGeneration;
+    private bool busy, closing, initialized, initialNavigationRequested;
+    private Task operation = Task.CompletedTask;
+    private Task? closeTask;
+    private Task? browserInitialization;
+    internal static string BrowserProfilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "BadWolfAudioBot", "BrowserProfile");
+
+    public SpotifyPanel() : this(new SettingsStore()) { }
+
+    internal SpotifyPanel(SettingsStore store, HttpClient? http = null,
+        string? browserProfilePath = null, string initialPage = "https://open.spotify.com/")
+    {
+        this.store = store;
+        this.http = http ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            Timeout = TimeSpan.FromSeconds(25)
+        };
+        this.initialPage = initialPage;
+        InitializeComponent();
+        // Keep browser cookies, storage and sign-in across application restarts.
+        // No Source is assigned until initialization on a real, loaded window.
+        SpotifyBrowser.CreationProperties = new CoreWebView2CreationProperties
+        {
+            UserDataFolder = browserProfilePath ?? BrowserProfilePath
+        };
+        try { settings = store.Load(); }
+        catch (Exception ex) when (IsSettingsError(ex))
+        {
+            StatusText.Text = "Could not read local settings. Connect Spotify again.";
+        }
+        ClientIdBox.Text = settings.ClientId ?? "";
+        try
+        {
+            string? refresh = SettingsStore.Unprotect(settings.ProtectedRefreshToken);
+            if (!string.IsNullOrEmpty(refresh) && IsClientId(ClientIdBox.Text))
+                api = CreateApi(ClientIdBox.Text, refresh);
+        }
+        catch (Exception ex) when (IsSettingsError(ex))
+        {
+            StatusText.Text = "The saved authorization cannot be decrypted. Connect Spotify again.";
+        }
+        UpdateControls();
+    }
+
+    private SpotifyApi CreateApi(string clientId, string? refresh) =>
+        new(http, clientId, refresh, token =>
+        {
+            Save(settings with
+            {
+                ClientId = clientId,
+                ProtectedRefreshToken = token is null ? null : SettingsStore.Protect(token)
+            });
+        }, message => DiagnosticLog.Write("Spotify API", message));
+
+    private static bool IsClientId(string value) =>
+        value.Length == 32 && value.All(Uri.IsHexDigit);
+
+    private static bool IsSettingsError(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException or FormatException;
+
+    private void Save(ControllerSettings next)
+    {
+        try { store.Save(next); settings = next; }
+        catch (Exception ex) when (IsSettingsError(ex))
+        {
+            throw new SpotifyException("Could not save local Spotify preferences or authorization.");
+        }
+    }
+
+    private void UpdateControls()
+    {
+        if (ConnectButton is null || SearchBox is null || PlayButton is null || Transport is null || DeviceBox is null) return;
+        bool signedIn = api?.HasSession == true;
+        bool ready = !busy && !closing;
+        bool device = DeviceBox.SelectedItem is SpotifyDevice;
+        AccountState.Text = signedIn ? "AUTHORIZED" : "NOT CONNECTED";
+        if (!signedIn && ApiAccountText is not null)
+        {
+            ApiAccountText.Text = "API account: not connected";
+            identifiedApi = null;
+        }
+        AccountState.SetResourceReference(TextBlock.ForegroundProperty, signedIn ? "SuccessBrush" : "MutedBrush");
+        ClientIdBox.IsReadOnly = signedIn || !ready;
+        ConnectButton.IsEnabled = ready && !signedIn;
+        ForgetButton.IsEnabled = ready && (signedIn || settings.ProtectedRefreshToken is not null);
+        DeviceBox.IsEnabled = ready && signedIn && !browserNavigating;
+        RefreshButton.IsEnabled = ready && signedIn && !browserNavigating;
+        SearchBox.IsEnabled = ready && signedIn && !browserNavigating;
+        // A missing list selection after navigation need not require a manual
+        // Refresh: an explicit command may discover the device on demand.
+        PlayButton.IsEnabled = ready && signedIn && !browserNavigating && !string.IsNullOrWhiteSpace(SearchBox.Text);
+        Transport.IsEnabled = ready && signedIn && !browserNavigating && (device || preferredDevice is not null);
+    }
+
+    private Task RunAsync(Func<CancellationToken, Task> action)
+    {
+        if (busy || closing) return Task.CompletedTask;
+        return operation = RunCoreAsync(action);
+    }
+
+    private async Task RunCoreAsync(Func<CancellationToken, Task> action)
+    {
+        busy = true;
+        UpdateControls();
+        try { await action(shutdown.Token); }
+        catch (SpotifyException ex) { DiagnosticLog.Write("Spotify API", ex.Message); if (!closing) StatusText.Text = ex.Message; }
+        catch (HttpRequestException) { DiagnosticLog.Write("Spotify API", "Network request failed."); if (!closing) StatusText.Text = "Could not reach Spotify. Check the network and try again."; }
+        catch (OperationCanceledException) { if (!closing) { DiagnosticLog.Write("Spotify API", "Request timed out or was cancelled."); StatusText.Text = "Spotify request timed out or was cancelled."; } }
+        catch (Exception ex) { DiagnosticLog.Write("Spotify API", $"Operation failed: {ex.GetType().Name}."); if (!closing) StatusText.Text = "Spotify operation failed. Check the application settings and try again."; }
+        finally
+        {
+            busy = false;
+            if (!closing)
+            {
+                if (api?.HasSession != true)
+                {
+                    preferredDevice = null;
+                    automaticRefreshPending = false;
+                    ApplyDevices([], null);
+                }
+                UpdateControls();
+                QueueAutomaticRefresh();
+            }
+        }
+    }
+
+    private async void Panel_Loaded(object sender, RoutedEventArgs e)
+    {
+        // Both tabs are attached when the main window loads, including the
+        // hidden Spotify tab. Initialize once; tab switches must not rediscover
+        // devices or start another browser session.
+        if (closing || initialized) return;
+        initialized = true;
+        await EnsureBrowserAsync();
+        // Navigation completion schedules the normal bounded device discovery.
+        // Do not race NavigationStarting with an extra startup HTTP request.
+        // If WebView2 could not start, still refresh the personal API once.
+        if (!closing && !initialNavigationRequested && api?.HasSession == true)
+            await RunAsync(RefreshCoreAsync);
+        if (!closing && IsVisible && SearchBox.IsEnabled) SearchBox.Focus();
+    }
+
+    private async void Connect_Click(object sender, RoutedEventArgs e)
+    {
+        await RunAsync(async ct =>
+        {
+            string id = ClientIdBox.Text.Trim();
+            if (!IsClientId(id)) throw new SpotifyException("Enter the 32-character Client ID from your Spotify Developer Dashboard.");
+            ClientIdBox.Text = id;
+            StatusText.Text = "Authorize in your browser. Waiting for the Spotify callback…";
+            var candidate = CreateApi(id, null);
+            var grant = await SpotifyOAuth.AuthorizeAsync(id, ct);
+            await candidate.ExchangeCodeAsync(grant, ct);
+            api = candidate;
+            await RefreshCoreAsync(ct);
+        });
+        if (!closing && IsVisible && SearchBox.IsEnabled) SearchBox.Focus();
+    }
+
+    private void Forget_Click(object sender, RoutedEventArgs e)
+    {
+        if (busy || closing) return;
+        try
+        {
+            if (api is not null) api.Forget();
+            else Save(settings with { ProtectedRefreshToken = null });
+            api = null;
+            preferredDevice = null;
+            automaticRefreshPending = false;
+            ApplyDevices([], null);
+            TrackText.Text = "No track information";
+            TrackStatus.Text = "Connect Spotify to get started.";
+            StatusText.Text = "Saved authorization removed. Browser login is unchanged.";
+        }
+        catch (SpotifyException ex) { StatusText.Text = ex.Message; }
+        UpdateControls();
+    }
+
+    internal int? GetEmbeddedBrowserProcessId()
+    {
+        if (closing || SpotifyBrowser.CoreWebView2 is not { } browser) return null;
+        return browser.BrowserProcessId == 0 ? null : checked((int)browser.BrowserProcessId);
+    }
+
+    private Task EnsureBrowserAsync()
+    {
+        if (closing || SpotifyBrowser.CoreWebView2 is not null) return Task.CompletedTask;
+        if (browserInitialization is { IsCompleted: false }) return browserInitialization;
+        return browserInitialization = InitializeBrowserAsync();
+    }
+
+    private async Task InitializeBrowserAsync()
+    {
+        BrowserStatus.Text = "Loading Spotify Web…";
+        try
+        {
+            await SpotifyBrowser.EnsureCoreWebView2Async();
+            if (closing) return;
+            var browser = SpotifyBrowser.CoreWebView2;
+            browser.Settings.AreHostObjectsAllowed = false;
+            browser.Settings.IsWebMessageEnabled = false;
+            browser.NavigationStarting += (_, e) => BeginBrowserNavigation(e.NavigationId);
+            browser.NavigationCompleted += (_, e) =>
+            {
+                if (!CompleteBrowserNavigation(e.NavigationId, e.IsSuccess)) return;
+                BrowserStatus.Text = e.IsSuccess
+                    ? "Web player loaded — sign in if prompted."
+                    : $"Web player navigation failed: {e.WebErrorStatus}. Use Reload.";
+            };
+            browser.IsDocumentPlayingAudioChanged += (_, _) =>
+            {
+                if (closing) return;
+                BrowserStatus.Text = browser.IsDocumentPlayingAudio
+                    ? "Web player: audio playing" : "Web player: no audio playing";
+                if (browser.IsDocumentPlayingAudio && DeviceBox.SelectedItem is null && !browserNavigating)
+                    RequestAutomaticRefresh();
+            };
+            browser.ProcessFailed += (_, _) =>
+            {
+                if (closing) return;
+                browserNavigating = false;
+                deviceGeneration++;
+                automaticRefreshPending = false;
+                ApplyDevices([], null);
+                BrowserStatus.Text = "Browser process failed. Reload or restart the app.";
+                UpdateControls();
+            };
+            initialNavigationRequested = true;
+            browser.Navigate(initialPage);
+        }
+        catch (WebView2RuntimeNotFoundException)
+        {
+            initialNavigationRequested = false;
+            if (!closing) BrowserStatus.Text = "Microsoft Edge WebView2 Runtime is missing. Install it and restart.";
+        }
+        catch (Exception ex)
+        {
+            initialNavigationRequested = false;
+            if (!closing)
+                BrowserStatus.Text = $"Cannot initialize Web Player ({ex.GetType().Name}). Retry with Reload.";
+        }
+    }
+
+    private async void OpenSpotify_Click(object sender, RoutedEventArgs e)
+    {
+        await EnsureBrowserAsync();
+        if (!closing) SpotifyBrowser.CoreWebView2?.Navigate("https://open.spotify.com/");
+    }
+
+    private async void ReloadBrowser_Click(object sender, RoutedEventArgs e)
+    {
+        if (closing) return;
+        if (SpotifyBrowser.CoreWebView2 is null) await EnsureBrowserAsync();
+        else SpotifyBrowser.CoreWebView2.Reload();
+    }
+
+    internal void BeginBrowserNavigation(ulong id)
+    {
+        if (closing || navigationId == id) return;
+        navigationId = id;
+        browserNavigating = true;
+        deviceGeneration++;
+        automaticRefreshPending = false;
+        ApplyDevices([], null);
+        if (api?.HasSession == true && !busy)
+            StatusText.Text = "Web player navigating; refreshing Connect devices after loading.";
+        UpdateControls();
+    }
+
+    internal bool CompleteBrowserNavigation(ulong id, bool success)
+    {
+        // An older overlapping navigation must not make the new page ready.
+        if (closing || navigationId != id || !browserNavigating) return false;
+        browserNavigating = false;
+        UpdateControls();
+        // Even a failed document load should not prevent the initial API
+        // device refresh. Subsequent failures leave the manual Refresh usable.
+        if (success || identifiedApi is null) RequestAutomaticRefresh();
+        return true;
+    }
+
+    private void RequestAutomaticRefresh()
+    {
+        if (closing || api?.HasSession != true) return;
+        automaticRefreshPending = true;
+        QueueAutomaticRefresh();
+    }
+
+    private void QueueAutomaticRefresh()
+    {
+        if (closing || busy || browserNavigating || automaticRefreshQueued ||
+            !automaticRefreshPending || api?.HasSession != true) return;
+        automaticRefreshQueued = true;
+        _ = RunQueuedRefreshAsync(shutdown.Token);
+    }
+
+    private async Task RunQueuedRefreshAsync(CancellationToken ct)
+    {
+        try
+        {
+            // Coalesce overlapping navigation/audio events and give the
+            // reloaded web player a chance to register its new device ID.
+            await Task.Delay(750, ct);
+            if (closing || busy || browserNavigating || !automaticRefreshPending || api?.HasSession != true) return;
+            await RunAsync(async token =>
+            {
+                long generation = deviceGeneration;
+                await RefreshCoreAsync(token);
+                if (closing || browserNavigating || generation != deviceGeneration || DeviceBox.SelectedItem is not null) return;
+                // At most one follow-up discovery for a slow registration.
+                // No continuous polling and no automatic retry on HTTP 429.
+                await Task.Delay(2000, token);
+                EnsureDeviceGeneration(generation);
+                await RefreshDeviceListAsync(api!, generation, token);
+            });
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally
+        {
+            automaticRefreshQueued = false;
+            QueueAutomaticRefresh();
+        }
+    }
+
+    private void EnsureDeviceGeneration(long generation)
+    {
+        if (closing) throw new OperationCanceledException(shutdown.Token);
+        if (browserNavigating || generation != deviceGeneration)
+            throw new SpotifyException("The web player changed while the request was running. Devices will be refreshed after loading.");
+    }
+
+    private void ApplyDevices(List<SpotifyDevice> devices, SpotifyDevice? selected)
+    {
+        updatingDevices = true;
+        try
+        {
+            DeviceBox.ItemsSource = devices;
+            DeviceBox.SelectedItem = selected;
+            if (selected is not null) preferredDevice = selected;
+        }
+        finally { updatingDevices = false; }
+        UpdateControls();
+    }
+
+    private async Task<SpotifyDevice?> RefreshDeviceListAsync(SpotifyApi current, long generation, CancellationToken ct)
+    {
+        EnsureDeviceGeneration(generation);
+        automaticRefreshPending = false;
+        StatusText.Text = "Refreshing Spotify devices…";
+        var previous = preferredDevice;
+        current.LogRefreshState(SpotifyBrowser.CoreWebView2?.IsDocumentPlayingAudio, previous);
+        var devices = await current.GetDevicesAsync(ct);
+        EnsureDeviceGeneration(generation);
+        var selected = SpotifyDeviceSelection.Resolve(devices, previous);
+        // Any audio-start event during this fetch is covered by this discovery.
+        automaticRefreshPending = false;
+        ApplyDevices(devices, selected);
+        current.LogSelection(selected);
+        StatusText.Text = devices.Count == 0
+            ? "No controllable Spotify device yet. Start a track in the web player."
+            : selected is null ? "Select the Spotify device you want to control." : "Ready. Search for a track or use the playback controls.";
+        return selected;
+    }
+
+    private async void Refresh_Click(object sender, RoutedEventArgs e) => await RunAsync(RefreshCoreAsync);
+
+    private async Task RefreshCoreAsync(CancellationToken ct)
+    {
+        var current = api ?? throw new SpotifyException("Connect Spotify first.");
+        long generation = deviceGeneration;
+        // Authorization may finish during browser navigation. The completion
+        // event will discover devices as soon as the new document is ready.
+        if (browserNavigating)
+        {
+            automaticRefreshPending = true;
+            return;
+        }
+        await RefreshDeviceListAsync(current, generation, ct);
+        var playback = await current.GetPlaybackAsync(ct);
+        EnsureDeviceGeneration(generation);
+        TrackText.Text = playback.Track?.Label ?? "No track information";
+        TrackStatus.Text = playback.Track is null ? "No current music track." : playback.Playing ? "Now playing" : "Paused";
+        // One successful profile read per authorization/session, not polling.
+        // Device discovery and playback state keep working if profile lookup fails.
+        if (!ReferenceEquals(identifiedApi, current))
+        {
+            try
+            {
+                string? name = await current.GetAccountDisplayNameAsync(ct);
+                if (closing) return;
+                ApiAccountText.Text = "API account: " + (string.IsNullOrWhiteSpace(name) ? "(name unavailable)" : name);
+                identifiedApi = current;
+            }
+            catch (Exception ex) when (ex is SpotifyException or HttpRequestException or JsonException)
+            {
+                if (!closing)
+                {
+                    ApiAccountText.Text = "API account: could not verify";
+                    DiagnosticLog.Write("Spotify API", $"Profile lookup failed: {ex.GetType().Name}.");
+                }
+            }
+        }
+    }
+
+    private void Device_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!updatingDevices && DeviceBox?.SelectedItem is SpotifyDevice selected)
+            preferredDevice = selected;
+        UpdateControls();
+    }
+
+    private async Task<SpotifyDevice> GetCommandDeviceAsync(SpotifyApi current, long generation, CancellationToken ct)
+    {
+        EnsureDeviceGeneration(generation);
+        if (!automaticRefreshPending && DeviceBox.SelectedItem is SpotifyDevice selected) return selected;
+        return await RefreshDeviceListAsync(current, generation, ct) ??
+            throw new SpotifyException("No matching Spotify device is available. Start playback in the web player or choose a device.");
+    }
+
+    private Task<SpotifyDevice> ExecuteDeviceCommandAsync(SpotifyApi current, SpotifyDevice device,
+        long generation, Func<SpotifyDevice, CancellationToken, Task> send, CancellationToken ct) =>
+        current.ExecuteWithDeviceRecoveryAsync(device, (target, token) =>
+        {
+            EnsureDeviceGeneration(generation);
+            return send(target, token);
+        }, (devices, selected) =>
+        {
+            EnsureDeviceGeneration(generation);
+            ApplyDevices(devices, selected);
+            current.LogSelection(selected);
+        }, ct);
+    private void Search_Changed(object sender, TextChangedEventArgs e) => UpdateControls();
+
+    private async void Play_Click(object sender, RoutedEventArgs e) => await SearchAndPlayAsync();
+
+    private async void Search_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        await SearchAndPlayAsync();
+    }
+
+    private Task SearchAndPlayAsync() => RunAsync(async ct =>
+    {
+        var current = api ?? throw new SpotifyException("Connect Spotify first.");
+        string query = SearchBox.Text.Trim();
+        if (query.Length == 0) return;
+        long generation = deviceGeneration;
+        var device = await GetCommandDeviceAsync(current, generation, ct);
+        StatusText.Text = "Searching Spotify…";
+        var track = await current.SearchFirstAsync(query, ct);
+        if (track is null)
+        {
+            StatusText.Text = "No tracks found.";
+            return;
+        }
+        device = await ExecuteDeviceCommandAsync(current, device, generation,
+            (target, token) => current.PlayAsync(track, target.Id, token), ct);
+        EnsureDeviceGeneration(generation);
+        TrackText.Text = track.Label;
+        TrackStatus.Text = "Playback requested on " + device.Name + ".";
+        StatusText.Text = "Spotify accepted the play command.";
+    });
+
+    private async void Transport_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || !Enum.TryParse<PlaybackCommand>(button.Tag as string, out var command)) return;
+        await RunAsync(async ct =>
+        {
+            var current = api ?? throw new SpotifyException("Connect Spotify first.");
+            long generation = deviceGeneration;
+            var device = await GetCommandDeviceAsync(current, generation, ct);
+            device = await ExecuteDeviceCommandAsync(current, device, generation,
+                (target, token) => current.ControlAsync(command, target.Id, token), ct);
+            EnsureDeviceGeneration(generation);
+            TrackStatus.Text = command + " requested on " + device.Name + ".";
+            StatusText.Text = "Spotify accepted the playback command. Refresh to see the current track.";
+        });
+    }
+
+    internal Task CloseAsync() => closeTask ??= CloseCoreAsync();
+
+    private async Task CloseCoreAsync()
+    {
+        closing = true;
+        shutdown.Cancel();
+        try { await operation; }
+        finally
+        {
+            // Do not wait on browser creation if the window closes before its HWND is ready.
+            SpotifyBrowser.Dispose();
+            http.Dispose();
+            shutdown.Dispose();
+        }
+    }
+}
