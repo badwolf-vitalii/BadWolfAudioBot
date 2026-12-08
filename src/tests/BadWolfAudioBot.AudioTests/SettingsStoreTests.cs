@@ -14,6 +14,7 @@ internal static class SettingsStoreTests
         {
             Check(!store.Load().DarkTheme && store.Load().ProtectedBotToken is null &&
                 store.Load().VolumePercent == 100, "default settings");
+            Directory.CreateDirectory(directory);
             File.WriteAllText(path, """{"DarkTheme":true}""");
             Check(store.Load().VolumePercent == 100, "legacy settings keep default volume");
             store.Save(new AppSettings { VolumePercent = -5 });
