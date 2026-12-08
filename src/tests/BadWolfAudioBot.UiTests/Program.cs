@@ -33,6 +33,16 @@ internal static class Program
             Check(password.Password == dummy, "saved token loaded into password field");
             Check(ColorOf(window.Background) == Color.FromRgb(0x10, 0x17, 0x22), "saved dark theme loaded");
             Check(!Find<Button>(window, "StartButton").IsEnabled, "start disabled offline");
+            Check(Find<Button>(window, "TestWindowAudioButton").IsEnabled ==
+                OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348), "window audio diagnostic available on supported Windows");
+            var diagnostic = new WebViewAudioDiagnosticWindow();
+            var diagnosticBrowser = (Microsoft.Web.WebView2.Wpf.WebView2)diagnostic.FindName("TestBrowser");
+            Check(diagnosticBrowser.CreationProperties.UserDataFolder == WebViewAudioDiagnosticWindow.TestProfilePath &&
+                diagnosticBrowser.CreationProperties.UserDataFolder != BadWolfAudioBot.Spotify.SpotifyPanel.BrowserProfilePath,
+                "diagnostic uses a separate browser profile");
+            Check(diagnosticBrowser.Source is null && WebViewAudioDiagnosticWindow.LocalPage.Contains("440") &&
+                !WebViewAudioDiagnosticWindow.LocalPage.Contains("https://"), "diagnostic is local and initializes lazily");
+            diagnosticBrowser.Dispose();
 
             ApplyLayout(window);
             foreach (var control in new Control[] { password, source, slider, level, toggle })

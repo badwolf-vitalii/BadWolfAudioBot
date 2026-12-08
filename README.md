@@ -35,6 +35,8 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 
 ## Troubleshooting
 
+If output-device capture works but window capture is silent, stop streaming and pause all other audio in BadWolfAudioBot. In **Audio relay**, choose **Test window audio**, then click **Play test tone**. This opens an isolated local WebView2 containing a generated 440 Hz tone, and measures the application's existing WASAPI process-loopback capture. It does not navigate to any media service, change the normal browser profile, record audio or transmit it to Discord. The dialog displays PCM byte count and peak level and writes the diagnostic browser process IDs and result to `voice.log`. A successful test demonstrates capture of unprotected WebView2 audio only; it does not establish that all browser media can be captured.
+
 If restore reports `NU1100` for `Microsoft.Web.WebView2`, reload the solution after pulling the updated `src/NuGet.Config`. The repository clears inherited disabled-source entries and maps WebView2 to NuGet.org, not Discord.Net. From the repository root, an explicit restore using only the repository configuration is available:
 
     dotnet restore src/BadWolfAudioBot.sln --configfile src/NuGet.Config --force --no-cache

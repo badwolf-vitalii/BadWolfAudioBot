@@ -106,7 +106,12 @@
                 </Border>
                 <Border Style="{StaticResource CardStyle}" Padding="14,12">
                     <StackPanel>
-                        <TextBlock Text="Audio source" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,10"/>
+                        <DockPanel Margin="0,0,0,10">
+                            <Button x:Name="TestWindowAudioButton" DockPanel.Dock="Right" Content="Test window audio"
+                                    Click="TestWindowAudio_Click" Padding="9,3" MinHeight="28" Margin="8,0,0,0"
+                                    ToolTip="Diagnose local, unprotected WebView2 audio without transmitting to Discord"/>
+                            <TextBlock Text="Audio source" Style="{StaticResource SectionTitleStyle}" VerticalAlignment="Center"/>
+                        </DockPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
                             <RadioButton x:Name="WindowMode" GroupName="SourceMode" Content="Application / Window" IsChecked="True"
                                          Margin="0,0,24,0" Checked="SourceMode_Changed"/>

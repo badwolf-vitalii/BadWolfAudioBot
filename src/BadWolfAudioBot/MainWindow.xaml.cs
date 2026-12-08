@@ -200,7 +200,7 @@ public partial class MainWindow : Window
         TokenBox.IsEnabled = ForgetTokenButton.IsEnabled = idle && !connected;
         ServerBox.IsEnabled = ChannelBox.IsEnabled = RefreshChannelsButton.IsEnabled = idle && connected;
         DeviceMode.IsEnabled = SourceBox.IsEnabled = RefreshSourcesButton.IsEnabled = idle;
-        WindowMode.IsEnabled = idle && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348);
+        WindowMode.IsEnabled = TestWindowAudioButton.IsEnabled = idle && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348);
         StartButton.IsEnabled = idle && connected && client!.ConnectionState == ConnectionState.Connected;
         StopButton.IsEnabled = streamStop is { IsCancellationRequested: false } && !closing;
         UpdateConnectionBadge();
@@ -370,6 +370,14 @@ public partial class MainWindow : Window
             SourceBox.ItemsSource = null;
             StatusText.Text = $"Could not enumerate audio sources: {ex.Message}";
         }
+    }
+
+    private void TestWindowAudio_Click(object sender, RoutedEventArgs e)
+    {
+        if (busy || streamStop is not null || closing ||
+            !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348)) return;
+        var dialog = new WebViewAudioDiagnosticWindow { Owner = this };
+        dialog.ShowDialog();
     }
 
     private void Volume_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
