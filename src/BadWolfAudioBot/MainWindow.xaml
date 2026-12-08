@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Style="{StaticResource AppWindowStyle}"
-        Title="BadWolfAudioBot" Width="750" Height="620" MinWidth="580" MinHeight="460"
+        Title="BadWolfAudioBot" Width="750" Height="690" MinWidth="580" MinHeight="490"
         WindowStartupLocation="CenterScreen" SourceInitialized="Window_SourceInitialized"
         Loaded="Window_Loaded" Closing="Window_Closing">
     <Window.Resources>
@@ -44,11 +44,13 @@
                             <TextBlock x:Name="VersionText" FontSize="11" Foreground="White" FontWeight="SemiBold"/>
                         </Border>
                     </StackPanel>
-                    <TextBlock Text="Windows audio relay to Discord" Foreground="{DynamicResource HeaderMutedBrush}" FontSize="12" Margin="0,3,0,0"/>
+                    <TextBlock Text="Windows audio relay and Spotify playback controls" Foreground="{DynamicResource HeaderMutedBrush}" FontSize="12" Margin="0,3,0,0"/>
                 </StackPanel>
             </DockPanel>
         </Border>
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+        <TabControl x:Name="MainTabs" Grid.Row="1" SelectedIndex="0">
+            <TabItem x:Name="AudioTab" Header="Audio relay">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
             <StackPanel Margin="12,10,12,10">
                 <Border Style="{StaticResource CardStyle}" Padding="14,12" Margin="0,0,0,10">
                     <StackPanel>
@@ -141,7 +143,12 @@
                     </StackPanel>
                 </Border>
             </StackPanel>
-        </ScrollViewer>
+                </ScrollViewer>
+            </TabItem>
+            <TabItem x:Name="SpotifyTab" Header="Spotify">
+                <ContentControl x:Name="SpotifyHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Focusable="False"/>
+            </TabItem>
+        </TabControl>
         <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}"
                 BorderThickness="0,1,0,0" Padding="12,10">
             <StackPanel>

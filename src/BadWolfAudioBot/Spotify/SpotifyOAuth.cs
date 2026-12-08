@@ -5,7 +5,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace BadWolfSpotifyController;
+namespace BadWolfAudioBot.Spotify;
 
 internal sealed record AuthorizationGrant(string Code, string Verifier);
 
@@ -125,9 +125,9 @@ internal static class SpotifyOAuth
     private static async Task RespondAsync(NetworkStream stream, bool accepted, CancellationToken ct)
     {
         string message = accepted
-            ? "Authorization response received. Return to BadWolfSpotifyController."
+            ? "Authorization response received. Return to BadWolfAudioBot."
             : "Invalid authorization callback.";
-        string body = "<!doctype html><meta charset=\"utf-8\"><title>BadWolfSpotifyController</title><p>" + message + "</p>";
+        string body = "<!doctype html><meta charset=\"utf-8\"><title>BadWolfAudioBot</title><p>" + message + "</p>";
         byte[] content = Encoding.UTF8.GetBytes(body);
         string status = accepted ? "200 OK" : "400 Bad Request";
         byte[] header = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {content.Length}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n");

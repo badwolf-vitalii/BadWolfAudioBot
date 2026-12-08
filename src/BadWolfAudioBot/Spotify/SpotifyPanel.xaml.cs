@@ -1,19 +1,16 @@
-using System.ComponentModel;
 using System.IO;
 using System.Net.Http;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Interop;
 
-namespace BadWolfSpotifyController;
+namespace BadWolfAudioBot.Spotify;
 
-public partial class MainWindow : Window
+public partial class SpotifyPanel : UserControl
 {
-    private readonly SettingsStore store = new();
+    private readonly SettingsStore store;
     private readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false })
     {
         Timeout = TimeSpan.FromSeconds(25)
@@ -21,18 +18,21 @@ public partial class MainWindow : Window
     private readonly CancellationTokenSource shutdown = new();
     private ControllerSettings settings = new();
     private SpotifyApi? api;
-    private bool busy, closing, darkTheme;
+    private bool busy, closing, initialized;
+    private Task operation = Task.CompletedTask;
+    private Task? closeTask;
 
-    public MainWindow()
+    public SpotifyPanel() : this(new SettingsStore()) { }
+
+    internal SpotifyPanel(SettingsStore store)
     {
+        this.store = store;
         InitializeComponent();
-        VersionText.Text = "v" + typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
         try { settings = store.Load(); }
         catch (Exception ex) when (IsSettingsError(ex))
         {
             StatusText.Text = "Could not read local settings. Connect Spotify again.";
         }
-        ApplyTheme(settings.DarkTheme);
         ClientIdBox.Text = settings.ClientId ?? "";
         try
         {
@@ -44,7 +44,6 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "The saved authorization cannot be decrypted. Connect Spotify again.";
         }
-        SourceInitialized += (_, _) => UpdateTitleBar();
         UpdateControls();
     }
 
@@ -54,8 +53,7 @@ public partial class MainWindow : Window
             Save(settings with
             {
                 ClientId = clientId,
-                ProtectedRefreshToken = token is null ? null : SettingsStore.Protect(token),
-                DarkTheme = darkTheme
+                ProtectedRefreshToken = token is null ? null : SettingsStore.Protect(token)
             });
         });
 
@@ -72,37 +70,6 @@ public partial class MainWindow : Window
         {
             throw new SpotifyException("Could not save local Spotify preferences or authorization.");
         }
-    }
-
-    private void ApplyTheme(bool dark)
-    {
-        darkTheme = dark;
-        Application.Current.Resources.MergedDictionaries[0] = new ResourceDictionary
-        {
-            Source = new Uri($"/BadWolfSpotifyController;component/Themes/{(dark ? "Dark" : "Light")}.xaml", UriKind.Relative)
-        };
-        ThemeToggle.Content = dark ? "☀ Light" : "☾ Dark";
-        UpdateTitleBar();
-    }
-
-    private void UpdateTitleBar()
-    {
-        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763)) return;
-        nint hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd == 0) return;
-        int enabled = darkTheme ? 1 : 0;
-        if (DwmSetWindowAttribute(hwnd, 20, ref enabled, sizeof(int)) != 0)
-            _ = DwmSetWindowAttribute(hwnd, 19, ref enabled, sizeof(int));
-    }
-
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
-
-    private void ToggleTheme_Click(object sender, RoutedEventArgs e)
-    {
-        ApplyTheme(!darkTheme);
-        try { Save(settings with { DarkTheme = darkTheme }); }
-        catch (SpotifyException ex) { StatusText.Text = ex.Message; }
     }
 
     private void UpdateControls()
@@ -123,9 +90,14 @@ public partial class MainWindow : Window
         Transport.IsEnabled = ready && signedIn && device;
     }
 
-    private async Task RunAsync(Func<CancellationToken, Task> action)
+    private Task RunAsync(Func<CancellationToken, Task> action)
     {
-        if (busy || closing) return;
+        if (busy || closing) return Task.CompletedTask;
+        return operation = RunCoreAsync(action);
+    }
+
+    private async Task RunCoreAsync(Func<CancellationToken, Task> action)
+    {
         busy = true;
         UpdateControls();
         try { await action(shutdown.Token); }
@@ -144,11 +116,15 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void Window_Loaded(object sender, RoutedEventArgs e)
+    private async void Panel_Loaded(object sender, RoutedEventArgs e)
     {
+        // TabControl may detach and reload its selected content; do not recreate
+        // the Spotify session or issue another refresh merely on a tab switch.
+        if (closing || initialized) return;
+        initialized = true;
         if (api?.HasSession == true)
             await RunAsync(RefreshCoreAsync);
-        if (!closing && SearchBox.IsEnabled) SearchBox.Focus();
+        if (!closing && IsVisible && SearchBox.IsEnabled) SearchBox.Focus();
     }
 
     private async void Connect_Click(object sender, RoutedEventArgs e)
@@ -165,7 +141,7 @@ public partial class MainWindow : Window
             api = candidate;
             await RefreshCoreAsync(ct);
         });
-        if (!closing && SearchBox.IsEnabled) SearchBox.Focus();
+        if (!closing && IsVisible && SearchBox.IsEnabled) SearchBox.Focus();
     }
 
     private void Forget_Click(object sender, RoutedEventArgs e)
@@ -258,10 +234,17 @@ public partial class MainWindow : Window
         });
     }
 
-    private void Window_Closing(object? sender, CancelEventArgs e)
+    internal Task CloseAsync() => closeTask ??= CloseCoreAsync();
+
+    private async Task CloseCoreAsync()
     {
         closing = true;
         shutdown.Cancel();
-        http.Dispose();
+        try { await operation; }
+        finally
+        {
+            http.Dispose();
+            shutdown.Dispose();
+        }
     }
 }

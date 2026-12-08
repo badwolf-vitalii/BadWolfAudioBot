@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace BadWolfSpotifyController;
+namespace BadWolfAudioBot.Spotify;
 
 internal sealed record ControllerSettings
 {
@@ -16,6 +16,7 @@ internal sealed record ControllerSettings
 internal sealed class SettingsStore
 {
     private readonly string path;
+    // Retain the former standalone settings location to preserve existing Spotify authorization.
     internal SettingsStore(string? path = null) => this.path = path ?? Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BadWolfSpotifyController", "settings.json");
 

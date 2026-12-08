@@ -45,9 +45,13 @@ Run the PCM buffer, UDP lifecycle and settings smoke tests (uses localhost only,
 
     dotnet run --project src/tests/BadWolfAudioBot.AudioTests -c Release
 
-On Windows x64, run the WPF theme and credential UI smoke tests:
+On Windows x64, run the WPF theme, tab-state and credential UI smoke tests:
 
     dotnet run --project src/tests/BadWolfAudioBot.UiTests -c Release
+
+Run the Spotify API and authorization tests (mock HTTP responses):
+
+    dotnet run --project src/tests/BadWolfAudioBot.SpotifyTests -c Release
 
 On Windows x64, also verify that all three native libraries actually load and export the required functions:
 
@@ -58,9 +62,9 @@ The outgoing PCM stream is paced by the app; the UDP transport drains in-flight 
 
 The initial source prototype requires Windows end-to-end testing with a real bot. Compilation alone does not establish voice interoperability.
 
-## Optional standalone Spotify controller
+## Spotify tab
 
-The solution also contains [BadWolfSpotifyController](src/BadWolfSpotifyController/README.md), an independent .NET 8 WPF application for personal Spotify playback. It uses official Spotify OAuth PKCE and Web API commands, remembers its authorization locally, and has no dependency on the Discord bot or audio capture. Select it as the startup project to use it separately.
+BadWolfAudioBot has two tabs in the same window: **Audio relay** and **Spotify**. The Spotify tab provides personal playback controls through official Spotify OAuth PKCE and Web API commands and remembers its authorization locally. Both tabs use the same light/dark theme. Switching tabs keeps the existing audio connection, source and Spotify session; the global Start/Stop controls remain available. Spotify Web opens in your regular browser. See [Spotify setup and controls](src/BadWolfAudioBot/Spotify/README.md).
 
 ## References
 

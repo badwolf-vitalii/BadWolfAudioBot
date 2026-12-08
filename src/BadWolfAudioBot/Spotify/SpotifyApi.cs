@@ -4,7 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 
-namespace BadWolfSpotifyController;
+namespace BadWolfAudioBot.Spotify;
 
 internal sealed class SpotifyException(string message) : Exception(message) { }
 

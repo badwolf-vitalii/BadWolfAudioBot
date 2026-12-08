@@ -20,7 +20,10 @@ internal static class Program
             store.Save(new AppSettings { DarkTheme = true, ProtectedBotToken = SettingsStore.ProtectToken(dummy) });
             var app = new App();
             app.InitializeComponent();
-            var window = new MainWindow(store);
+            var spotifyStore = new BadWolfAudioBot.Spotify.SettingsStore(Path.Combine(directory, "spotify-settings.json"));
+            const string clientId = "0123456789abcdef0123456789abcdef";
+            spotifyStore.Save(new BadWolfAudioBot.Spotify.ControllerSettings { ClientId = clientId, DarkTheme = false });
+            var window = new MainWindow(store, spotifyStore);
             var password = Find<PasswordBox>(window, "TokenBox");
             var toggle = Find<Button>(window, "ThemeToggle");
             var source = Find<ComboBox>(window, "SourceBox");
@@ -50,6 +53,35 @@ internal static class Program
             ApplyLayout(window);
             Check(store.Load().DarkTheme && ColorOf(password.Foreground) == Color.FromRgb(0xE8, 0xED, 0xF6),
                 "dark theme reapplied to controls");
+            var tabs = Find<TabControl>(window, "MainTabs");
+            Check(tabs.Items.Count == 2 && ((TabItem)tabs.Items[0]).Header.Equals("Audio relay")
+                && ((TabItem)tabs.Items[1]).Header.Equals("Spotify"), "one window with exactly two tabs");
+            var host = Find<ContentControl>(window, "SpotifyHost");
+            var spotify = host.Content as BadWolfAudioBot.Spotify.SpotifyPanel
+                ?? throw new Exception("Spotify tab does not contain its controller");
+            tabs.SelectedIndex = 1;
+            ApplyLayout(window);
+            var spotifyId = (TextBox)spotify.FindName("ClientIdBox");
+            var query = (TextBox)spotify.FindName("SearchBox");
+            Check(spotifyId.Text == clientId, "existing Spotify settings loaded inside main window");
+            Check(ColorOf(spotifyId.Foreground) == Color.FromRgb(0xE8, 0xED, 0xF6), "Spotify uses main dark palette, not its old theme");
+            query.Text = "test query";
+            slider.Value = 42;
+            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ApplyLayout(window);
+            Check(ColorOf(spotifyId.Foreground) == Color.FromRgb(0x18, 0x23, 0x38), "Spotify follows global light theme");
+            Check(spotifyStore.Load().ClientId == clientId, "theme change preserves Spotify settings");
+            Check(Find<Button>(window, "StopButton").Visibility == Visibility.Visible, "global stop control remains visible on Spotify tab");
+            tabs.SelectedIndex = 0;
+            ApplyLayout(window);
+            Check(password.Password == dummy && slider.Value == 42, "audio tab state retained");
+            tabs.SelectedIndex = 1;
+            ApplyLayout(window);
+            Check(ReferenceEquals(host.Content, spotify) && query.Text == "test query", "Spotify panel and query retained across tabs");
+            tabs.SelectedIndex = 0;
+            ApplyLayout(window);
+            spotify.CloseAsync().GetAwaiter().GetResult();
+
             Find<Button>(window, "ForgetTokenButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(password.Password.Length == 0 && SettingsStore.ReadToken(store.Load()) is null, "forget removes saved token and clears field");
         }

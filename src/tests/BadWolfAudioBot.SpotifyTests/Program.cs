@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
-using BadWolfSpotifyController;
+using BadWolfAudioBot.Spotify;
 
 static void Check(bool condition, string name)
 {

@@ -15,6 +15,7 @@ namespace BadWolfAudioBot;
 public partial class MainWindow : Window
 {
     private readonly SettingsStore settingsStore;
+    private readonly Spotify.SpotifyPanel spotifyPanel;
     private AppSettings settings = new();
     private bool darkTheme;
     private DiscordSocketClient? client;
@@ -28,13 +29,15 @@ public partial class MainWindow : Window
 
     public MainWindow() : this(new SettingsStore()) { }
 
-    internal MainWindow(SettingsStore settingsStore)
+    internal MainWindow(SettingsStore settingsStore, Spotify.SettingsStore? spotifyStore = null)
     {
         this.settingsStore = settingsStore;
         InitializeComponent();
         VersionText.Text = "v" + typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
         meter.Tick += (_, _) => LevelBar.Value = relay?.Peak ?? 0;
         LoadPreferences();
+        spotifyPanel = new Spotify.SpotifyPanel(spotifyStore ?? new Spotify.SettingsStore());
+        SpotifyHost.Content = spotifyPanel;
         UpdateControls();
     }
 
@@ -441,10 +444,12 @@ public partial class MainWindow : Window
         streamStop?.Cancel();
         UpdateControls();
         StatusText.Text = "Closing…";
+        Task spotifyClose = spotifyPanel.CloseAsync();
         try { await operation; await DisconnectAsync(); }
         catch { }
         finally
         {
+            try { await spotifyClose; } catch { }
             meter.Stop(); shutdown.Dispose();
             allowClose = true;
             _ = Dispatcher.BeginInvoke(new Action(Close));
