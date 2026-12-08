@@ -26,7 +26,7 @@ internal sealed record AudioSource(string Label, string? DeviceId, int ProcessId
     public static List<AudioSource> Devices()
     {
         using var enumerator = new MMDeviceEnumerator();
-        using var devices = enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
+        var devices = enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
         var result = new List<AudioSource>();
         foreach (var device in devices)
         {

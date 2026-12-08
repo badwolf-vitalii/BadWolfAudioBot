@@ -1,4 +1,0 @@
-<Solution>
-  <Project Path="src/BadWolfAudioBot/BadWolfAudioBot.csproj" />
-  <Project Path="tests/BadWolfAudioBot.AudioTests/BadWolfAudioBot.AudioTests.csproj" />
-</Solution>

@@ -13,17 +13,17 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 ## Requirements
 
 - Windows 11 x64 recommended; device mode can work on Windows 10, while process loopback requires Windows build 20348 or later.
-- .NET 10 SDK / Visual Studio 2026 with .NET desktop development. NAudio.Wasapi 3.0.0 requires .NET 9 or later.
-- Discord.Net 3.20.2 and NAudio.Wasapi 3.0.0.
+- .NET 8 SDK / Visual Studio 2022 (17.8 or later, using an SDK supported by the installed Visual Studio version) with .NET desktop development.
+- Discord.Net 3.20.2 and NAudio.Wasapi 2.2.1. Application capture uses the Windows ActivateAudioInterfaceAsync API directly.
 - Compatible Windows x64 native Discord.Net voice dependencies (Opus, sodium and libdave, where not included in the NuGet packages). Obtain matching binaries from trusted upstream releases and place them in src/BadWolfAudioBot/native before building. Native DLLs are not bundled. See [Discord.Net releases](https://github.com/discord-net/Discord.Net/releases), [voice guide](https://docs.discordnet.dev/guides/voice/sending-voice) and [libdave](https://github.com/discord/libdave/releases).
 
 ## Setup
 
 1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
 2. Install it to your server with View Channel, Connect and Speak permissions in the desired channel.
-3. Open BadWolfAudioBot.slnx in Visual Studio or run:
+3. Open src/BadWolfAudioBot.sln in Visual Studio or run:
 
-       dotnet build BadWolfAudioBot.slnx -c Release
+       dotnet build src/BadWolfAudioBot.sln -c Release
        dotnet run --project src/BadWolfAudioBot
 
 4. Enter the bot token (or set DISCORD_BOT_TOKEN locally) and press Connect bot. Never commit or share the token. The app does not persist it.
@@ -34,7 +34,7 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 
 Run the portable PCM buffer smoke tests:
 
-    dotnet run --project tests/BadWolfAudioBot.AudioTests -c Release
+    dotnet run --project src/tests/BadWolfAudioBot.AudioTests -c Release
 
 Manual Windows smoke tests: verify application isolation, device audio, silence, volume, stopping, closing a source window, disconnecting the bot, unplugging a device and sustained audio playback.
 
@@ -43,4 +43,4 @@ The initial source prototype requires Windows end-to-end testing with a real bot
 ## References
 
 - [Microsoft application loopback sample](https://github.com/microsoft/Windows-classic-samples/tree/main/Samples/ApplicationLoopback)
-- [NAudio WASAPI recorder](https://naudio.github.io/NAudio/docs/WasapiRecorder.html)
+- [NAudio](https://github.com/naudio/NAudio)
