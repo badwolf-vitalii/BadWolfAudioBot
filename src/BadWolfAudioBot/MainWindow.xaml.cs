@@ -32,7 +32,8 @@ public partial class MainWindow : Window
 
     public MainWindow() : this(new SettingsStore()) { }
 
-    internal MainWindow(SettingsStore settingsStore, Spotify.SettingsStore? spotifyStore = null)
+    internal MainWindow(SettingsStore settingsStore, Spotify.SettingsStore? spotifyStore = null,
+        Spotify.SpotifyPanel? spotifyPanelOverride = null)
     {
         this.settingsStore = settingsStore;
         InitializeComponent();
@@ -40,7 +41,7 @@ public partial class MainWindow : Window
         VersionText.Text = "v" + typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
         meter.Tick += (_, _) => LevelBar.Value = relay?.Peak ?? 0;
         LoadPreferences();
-        spotifyPanel = new Spotify.SpotifyPanel(spotifyStore ?? new Spotify.SettingsStore());
+        spotifyPanel = spotifyPanelOverride ?? new Spotify.SpotifyPanel(spotifyStore ?? new Spotify.SettingsStore());
         SpotifyHost.Content = spotifyPanel;
         UpdateControls();
     }

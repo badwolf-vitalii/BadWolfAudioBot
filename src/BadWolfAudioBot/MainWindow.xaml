@@ -59,10 +59,25 @@
                             </DockPanel>
                         </Border>
                         <Border Grid.Row="1" Background="{TemplateBinding Background}">
-                            <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"
-                                              Margin="{TemplateBinding Padding}" SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+                            <!-- Keep both content trees attached to the main HWND. Hidden,
+                                 rather than detached, lets WebView2 initialize at startup
+                                 without showing the Spotify tab or taking keyboard focus. -->
+                            <Grid KeyboardNavigation.TabNavigation="Local">
+                                <ContentPresenter x:Name="AudioContent"
+                                                  Content="{Binding Items[0].Content, RelativeSource={RelativeSource TemplatedParent}}"
+                                                  Margin="{TemplateBinding Padding}" SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+                                <ContentPresenter x:Name="SpotifyContent" Visibility="Hidden"
+                                                  Content="{Binding Items[1].Content, RelativeSource={RelativeSource TemplatedParent}}"
+                                                  Margin="{TemplateBinding Padding}" SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+                            </Grid>
                         </Border>
                     </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="SelectedIndex" Value="1">
+                            <Setter TargetName="AudioContent" Property="Visibility" Value="Hidden"/>
+                            <Setter TargetName="SpotifyContent" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </TabControl.Template>
             <TabControl.ItemContainerStyle>

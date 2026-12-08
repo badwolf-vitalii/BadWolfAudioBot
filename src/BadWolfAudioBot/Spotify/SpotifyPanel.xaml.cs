@@ -13,10 +13,8 @@ namespace BadWolfAudioBot.Spotify;
 public partial class SpotifyPanel : UserControl
 {
     private readonly SettingsStore store;
-    private readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false })
-    {
-        Timeout = TimeSpan.FromSeconds(25)
-    };
+    private readonly HttpClient http;
+    private readonly string initialPage;
     private readonly CancellationTokenSource shutdown = new();
     private ControllerSettings settings = new();
     private SpotifyApi? api;
@@ -25,7 +23,7 @@ public partial class SpotifyPanel : UserControl
     private bool updatingDevices, browserNavigating, automaticRefreshPending, automaticRefreshQueued;
     private ulong? navigationId;
     private long deviceGeneration;
-    private bool busy, closing, initialized;
+    private bool busy, closing, initialized, initialNavigationRequested;
     private Task operation = Task.CompletedTask;
     private Task? closeTask;
     private Task? browserInitialization;
@@ -35,15 +33,21 @@ public partial class SpotifyPanel : UserControl
 
     public SpotifyPanel() : this(new SettingsStore()) { }
 
-    internal SpotifyPanel(SettingsStore store)
+    internal SpotifyPanel(SettingsStore store, HttpClient? http = null,
+        string? browserProfilePath = null, string initialPage = "https://open.spotify.com/")
     {
         this.store = store;
+        this.http = http ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            Timeout = TimeSpan.FromSeconds(25)
+        };
+        this.initialPage = initialPage;
         InitializeComponent();
         // Keep browser cookies, storage and sign-in across application restarts.
         // No Source is assigned until initialization on a real, loaded window.
         SpotifyBrowser.CreationProperties = new CoreWebView2CreationProperties
         {
-            UserDataFolder = BrowserProfilePath
+            UserDataFolder = browserProfilePath ?? BrowserProfilePath
         };
         try { settings = store.Load(); }
         catch (Exception ex) when (IsSettingsError(ex))
@@ -148,15 +152,16 @@ public partial class SpotifyPanel : UserControl
 
     private async void Panel_Loaded(object sender, RoutedEventArgs e)
     {
-        // TabControl may detach and reload its selected content; do not recreate
-        // the Spotify session or issue another refresh merely on a tab switch.
+        // Both tabs are attached when the main window loads, including the
+        // hidden Spotify tab. Initialize once; tab switches must not rediscover
+        // devices or start another browser session.
         if (closing || initialized) return;
         initialized = true;
         await EnsureBrowserAsync();
-        // Successful top-level browser navigation schedules device discovery.
-        // Fall back to an ordinary refresh if the browser failed to initialize.
-        if (api?.HasSession == true && !browserNavigating && !automaticRefreshPending &&
-            !automaticRefreshQueued && navigationId is null)
+        // Navigation completion schedules the normal bounded device discovery.
+        // Do not race NavigationStarting with an extra startup HTTP request.
+        // If WebView2 could not start, still refresh the personal API once.
+        if (!closing && !initialNavigationRequested && api?.HasSession == true)
             await RunAsync(RefreshCoreAsync);
         if (!closing && IsVisible && SearchBox.IsEnabled) SearchBox.Focus();
     }
@@ -246,14 +251,17 @@ public partial class SpotifyPanel : UserControl
                 BrowserStatus.Text = "Browser process failed. Reload or restart the app.";
                 UpdateControls();
             };
-            browser.Navigate("https://open.spotify.com/");
+            initialNavigationRequested = true;
+            browser.Navigate(initialPage);
         }
         catch (WebView2RuntimeNotFoundException)
         {
+            initialNavigationRequested = false;
             if (!closing) BrowserStatus.Text = "Microsoft Edge WebView2 Runtime is missing. Install it and restart.";
         }
         catch (Exception ex)
         {
+            initialNavigationRequested = false;
             if (!closing)
                 BrowserStatus.Text = $"Cannot initialize Web Player ({ex.GetType().Name}). Retry with Reload.";
         }
@@ -291,7 +299,9 @@ public partial class SpotifyPanel : UserControl
         if (closing || navigationId != id || !browserNavigating) return false;
         browserNavigating = false;
         UpdateControls();
-        if (success) RequestAutomaticRefresh();
+        // Even a failed document load should not prevent the initial API
+        // device refresh. Subsequent failures leave the manual Refresh usable.
+        if (success || identifiedApi is null) RequestAutomaticRefresh();
         return true;
     }
 

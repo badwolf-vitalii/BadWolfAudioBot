@@ -1,4 +1,9 @@
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Diagnostics;
 using System.Windows.Interop;
 using System.Windows;
@@ -12,6 +17,11 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--startup-spotify")
+        {
+            RunStartupSpotifyTest();
+            return;
+        }
         if (args.Length == 1 && args[0] == "--diagnostic-browser")
         {
             RunDiagnosticBrowserTest();
@@ -108,7 +118,7 @@ internal static class Program
                 ?? throw new Exception("Missing embedded Spotify WebView2");
             Check(browser.CreationProperties.UserDataFolder ==
                 BadWolfAudioBot.Spotify.SpotifyPanel.BrowserProfilePath, "persistent embedded browser profile");
-            Check(browser.Source is null, "browser initializes lazily on a loaded window");
+            Check(browser.Source is null, "browser initializes only on a loaded window");
             var connectDevices = (ComboBox)spotify.FindName("DeviceBox");
             var oldEdge = new BadWolfAudioBot.Spotify.SpotifyDevice("old-edge", "Web Player (Microsoft Edge)", true, "computer");
             connectDevices.ItemsSource = new[] { oldEdge };
@@ -224,6 +234,126 @@ internal static class Program
         Check(AudioSource.SelectAfterRefresh([device], own, 10, (nint)100) is null &&
             AudioSource.SelectAfterRefresh([device], device, 10, (nint)100) == device,
             "output device mode does not auto-select a new endpoint");
+    }
+
+    // Real main-window startup with a hidden WebView2 and fake personal API.
+    // The local page and isolated profile do not contact Spotify.
+    private static void RunStartupSpotifyTest()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "BadWolfAudioBot.UiTests", Guid.NewGuid().ToString("N"));
+        var app = new App();
+        app.InitializeComponent();
+        app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        var spotifyStore = new BadWolfAudioBot.Spotify.SettingsStore(Path.Combine(directory, "spotify-settings.json"));
+        spotifyStore.Save(new BadWolfAudioBot.Spotify.ControllerSettings
+        {
+            ClientId = "0123456789abcdef0123456789abcdef",
+            ProtectedRefreshToken = BadWolfAudioBot.Spotify.SettingsStore.Protect("fake-startup-refresh-token")
+        });
+        var handler = new StartupSpotifyHandler();
+        var spotify = new BadWolfAudioBot.Spotify.SpotifyPanel(spotifyStore, new HttpClient(handler),
+            Path.Combine(directory, "browser-profile"), "about:blank");
+        var window = new MainWindow(new SettingsStore(Path.Combine(directory, "settings.json")), spotifyStore, spotify);
+        var tabs = Find<TabControl>(window, "MainTabs");
+        var browser = (Microsoft.Web.WebView2.Wpf.WebView2)spotify.FindName("SpotifyBrowser");
+        var devices = (ComboBox)spotify.FindName("DeviceBox");
+        var refresh = (Button)spotify.FindName("RefreshButton");
+        try
+        {
+            window.Show();
+            Check(tabs.SelectedIndex == 0 && !spotify.IsVisible, "starts on Audio relay without showing Spotify");
+            PumpUntil(() => browser.CoreWebView2 is not null &&
+                devices.SelectedItem is BadWolfAudioBot.Spotify.SpotifyDevice && refresh.IsEnabled,
+                TimeSpan.FromSeconds(45), "hidden Spotify initialization and automatic discovery: " +
+                    ((TextBlock)spotify.FindName("StatusText")).Text);
+            Check(tabs.SelectedIndex == 0 && !spotify.IsVisible && spotify.IsLoaded,
+                "hidden Spotify panel is attached and loaded at startup");
+            Check(devices.SelectedItem is BadWolfAudioBot.Spotify.SpotifyDevice device && device.Id == "startup-edge",
+                "automatically selects browser after delayed registration");
+            Check(handler.Tokens == 1 && handler.Devices == 2 && handler.Playback == 1 && handler.Profiles == 1,
+                "one initial refresh and one bounded delayed device discovery");
+            var core = browser.CoreWebView2;
+            tabs.SelectedIndex = 1;
+            window.UpdateLayout();
+            Check(spotify.IsVisible && browser.IsVisible, "Spotify becomes visible on selection");
+            tabs.SelectedIndex = 0;
+            window.UpdateLayout();
+            Check(!spotify.IsVisible && ReferenceEquals(browser.CoreWebView2, core),
+                "tab switching hides but retains the browser");
+            var elapsed = Stopwatch.StartNew();
+            PumpUntil(() => elapsed.Elapsed >= TimeSpan.FromSeconds(1.2), TimeSpan.FromSeconds(5),
+                "dispatcher remains responsive after switching tabs");
+            Check(handler.Tokens == 1 && handler.Devices == 2 && handler.Playback == 1 && handler.Profiles == 1,
+                "switching tabs does not trigger duplicate refresh");
+        }
+        finally
+        {
+            CloseAndPump(window);
+            app.Shutdown();
+            try { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static void PumpUntil(Func<bool> condition, TimeSpan timeout, string description)
+    {
+        var frame = new DispatcherFrame();
+        var elapsed = Stopwatch.StartNew();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        timer.Tick += (_, _) =>
+        {
+            if (condition() || elapsed.Elapsed >= timeout) frame.Continue = false;
+        };
+        try
+        {
+            if (!condition())
+            {
+                timer.Start();
+                Dispatcher.PushFrame(frame);
+            }
+            Check(condition(), description);
+        }
+        finally { timer.Stop(); }
+    }
+
+    private sealed class StartupSpotifyHandler : HttpMessageHandler
+    {
+        internal int Tokens, Devices, Playback, Profiles;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            string url = request.RequestUri?.AbsoluteUri ?? "";
+            HttpStatusCode status = HttpStatusCode.OK;
+            string body;
+            switch (url)
+            {
+                case "https://accounts.spotify.com/api/token" when request.Method == HttpMethod.Post:
+                    Tokens++;
+                    body = """{"access_token":"fake-access","expires_in":3600,"scope":"user-read-playback-state user-modify-playback-state"}""";
+                    break;
+                case "https://api.spotify.com/v1/me/player/devices" when request.Method == HttpMethod.Get:
+                    Devices++;
+                    body = Devices == 1 ? """{"devices":[]}""" :
+                        """{"devices":[{"id":"startup-edge","name":"Web Player (Microsoft Edge)","type":"computer","is_active":false}]}""";
+                    break;
+                case "https://api.spotify.com/v1/me/player" when request.Method == HttpMethod.Get:
+                    Playback++;
+                    status = HttpStatusCode.NoContent;
+                    body = "";
+                    break;
+                case "https://api.spotify.com/v1/me" when request.Method == HttpMethod.Get:
+                    Profiles++;
+                    body = """{"display_name":"Test account"}""";
+                    break;
+                default: throw new InvalidOperationException("Unexpected startup API request: " + request.Method);
+            }
+            return Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            });
+        }
     }
 
     // Real WebView2 navigation regression, independent of Spotify, Discord and
