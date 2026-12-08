@@ -26,29 +26,51 @@
     </Window.Resources>
     <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <Border Background="{DynamicResource HeaderBrush}" Padding="16,11">
-            <DockPanel LastChildFill="True">
-                <Button x:Name="ThemeToggle" DockPanel.Dock="Right" Style="{StaticResource ThemeToggleButtonStyle}"
-                        Content="&#x263E; Dark" Click="ToggleTheme_Click" Margin="12,0,0,0"
-                        VerticalAlignment="Center" ToolTip="Switch light/dark appearance"
-                        AutomationProperties.Name="Switch light/dark appearance"/>
-                <StackPanel>
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="BadWolfAudioBot" FontSize="20" FontWeight="SemiBold" Foreground="White"/>
-                        <Border Background="{DynamicResource VersionBrush}" CornerRadius="4" Padding="6,2"
-                                Margin="8,0,0,0" VerticalAlignment="Center">
-                            <TextBlock x:Name="VersionText" FontSize="11" Foreground="White" FontWeight="SemiBold"/>
+        <TabControl x:Name="MainTabs" Grid.Row="0" SelectedIndex="0">
+            <TabControl.Template>
+                <ControlTemplate TargetType="TabControl">
+                    <Grid KeyboardNavigation.TabNavigation="Local">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Border x:Name="CompactHeader" Background="{DynamicResource SurfaceBrush}"
+                                BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="12,3,12,3">
+                            <DockPanel LastChildFill="True">
+                                <Button x:Name="ThemeToggle" DockPanel.Dock="Right" Style="{StaticResource ThemeToggleButtonStyle}"
+                                        Content="&#x263E; Dark" Click="ToggleTheme_Click" Margin="8,0,0,0"
+                                        VerticalAlignment="Center" ToolTip="Switch light/dark appearance"
+                                        AutomationProperties.Name="Switch light/dark appearance"/>
+                                <StackPanel x:Name="AppIdentity" DockPanel.Dock="Left" Orientation="Horizontal"
+                                            VerticalAlignment="Center" Margin="0,0,16,0">
+                                    <TextBlock Text="BadWolfAudioBot" FontSize="16" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"
+                                               ToolTip="Windows audio relay and Spotify playback controls"/>
+                                    <Border Background="{DynamicResource VersionBrush}" CornerRadius="4" Padding="6,2"
+                                            Margin="7,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="VersionText" FontSize="11" Foreground="White" FontWeight="SemiBold"/>
+                                    </Border>
+                                </StackPanel>
+                                <TabPanel x:Name="HeaderTabs" IsItemsHost="True" KeyboardNavigation.TabIndex="0"
+                                          Background="Transparent" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                            </DockPanel>
                         </Border>
-                    </StackPanel>
-                    <TextBlock Text="Windows audio relay and Spotify playback controls" Foreground="{DynamicResource HeaderMutedBrush}" FontSize="12" Margin="0,3,0,0"/>
-                </StackPanel>
-            </DockPanel>
-        </Border>
-        <TabControl x:Name="MainTabs" Grid.Row="1" SelectedIndex="0">
+                        <Border Grid.Row="1" Background="{TemplateBinding Background}">
+                            <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"
+                                              Margin="{TemplateBinding Padding}" SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+                        </Border>
+                    </Grid>
+                </ControlTemplate>
+            </TabControl.Template>
+            <TabControl.ItemContainerStyle>
+                <Style TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
+                    <Setter Property="MinWidth" Value="96"/>
+                    <Setter Property="Padding" Value="12,6"/>
+                </Style>
+            </TabControl.ItemContainerStyle>
             <TabItem x:Name="AudioTab" Header="Audio relay">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
             <StackPanel Margin="12,10,12,10">
@@ -154,7 +176,7 @@
                 <ContentControl x:Name="SpotifyHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Focusable="False"/>
             </TabItem>
         </TabControl>
-        <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}"
+        <Border Grid.Row="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}"
                 BorderThickness="0,1,0,0" Padding="12,10">
             <StackPanel>
                 <Grid Margin="0,0,0,8">

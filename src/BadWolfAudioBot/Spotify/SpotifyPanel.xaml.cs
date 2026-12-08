@@ -86,7 +86,7 @@ public partial class SpotifyPanel : UserControl
 
     private void UpdateControls()
     {
-        if (ConnectButton is null || SearchBox is null || PlayButton is null || Transport is null) return;
+        if (ConnectButton is null || SearchBox is null || PlayButton is null || Transport is null || DeviceBox is null) return;
         bool signedIn = api?.HasSession == true;
         bool ready = !busy && !closing;
         bool device = DeviceBox.SelectedItem is SpotifyDevice;

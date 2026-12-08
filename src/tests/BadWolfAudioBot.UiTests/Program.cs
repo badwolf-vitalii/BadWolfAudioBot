@@ -56,6 +56,22 @@ internal static class Program
             diagnosticBrowser.Dispose();
 
             ApplyLayout(window);
+            var headerTabs = Find<FrameworkElement>(window, "HeaderTabs");
+            var identity = Find<FrameworkElement>(window, "AppIdentity");
+            var header = Find<FrameworkElement>(window, "CompactHeader");
+            var version = Find<TextBlock>(window, "VersionText");
+            Check(ReferenceEquals(identity.Parent, headerTabs.Parent) &&
+                ReferenceEquals(toggle.Parent, headerTabs.Parent), "identity, tabs and theme switch share one header row");
+            Check(header.ActualHeight <= 48 && version.Text.StartsWith("v"), "compact header and version visible");
+            var root = (FrameworkElement)window.Content;
+            root.Measure(new Size(580, 600));
+            root.Arrange(new Rect(0, 0, 580, 600));
+            root.UpdateLayout();
+            Check(headerTabs.ActualWidth >= 192 &&
+                identity.TranslatePoint(new Point(identity.ActualWidth, 0), header).X <= headerTabs.TranslatePoint(new Point(), header).X &&
+                headerTabs.TranslatePoint(new Point(headerTabs.ActualWidth, 0), header).X <= toggle.TranslatePoint(new Point(), header).X,
+                "compact header fits the minimum window width without overlapping");
+            ApplyLayout(window);
             foreach (var control in new Control[] { password, source, slider, level, toggle })
                 control.ApplyTemplate();
             Check(password.Template.FindName("PART_ContentHost", password) is not null, "password editor template");
@@ -89,6 +105,26 @@ internal static class Program
             Check(browser.CreationProperties.UserDataFolder ==
                 BadWolfAudioBot.Spotify.SpotifyPanel.BrowserProfilePath, "persistent embedded browser profile");
             Check(browser.Source is null, "browser initializes lazily on a loaded window");
+            var apiSettings = (Expander)spotify.FindName("ApiSettings");
+            var playbackToolbar = (Border)spotify.FindName("PlaybackToolbar");
+            var transport = (Panel)spotify.FindName("Transport");
+            Check(ReferenceEquals(playbackToolbar.Parent, apiSettings.Parent) &&
+                ReferenceEquals(((FrameworkElement)transport.Parent).Parent, playbackToolbar) &&
+                Grid.GetRow(playbackToolbar) < Grid.GetRow(apiSettings),
+                "playback controls are outside and above collapsible API settings");
+            Check(transport.Children.OfType<Button>().Select(b => (string)b.Tag)
+                .SequenceEqual(new[] { "Previous", "Pause", "Resume", "Next" }),
+                "all four playback commands remain available");
+            apiSettings.IsExpanded = false;
+            ApplyLayout(window);
+            Check(transport.Visibility == Visibility.Visible && transport.ActualHeight > 0,
+                "playback toolbar has layout space with settings collapsed");
+            apiSettings.IsExpanded = true;
+            ApplyLayout(window);
+            Check(transport.Visibility == Visibility.Visible && transport.ActualHeight > 0,
+                "playback toolbar has layout space with settings expanded");
+            apiSettings.IsExpanded = false;
+            ApplyLayout(window);
             Check(spotifyId.Text == clientId, "existing Spotify settings loaded inside main window");
             Check(ColorOf(spotifyId.Foreground) == Color.FromRgb(0xE8, 0xED, 0xF6), "Spotify uses main dark palette, not its old theme");
             query.Text = "test query";
@@ -169,7 +205,10 @@ internal static class Program
     }
 
     private static T Find<T>(Window window, string name) where T : FrameworkElement =>
-        window.FindName(name) as T ?? throw new Exception($"Missing UI element: {name}");
+        window.FindName(name) as T ??
+        (window is MainWindow && window.FindName("MainTabs") is TabControl tabs
+            ? tabs.Template.FindName(name, tabs) as T : null)
+        ?? throw new Exception($"Missing UI element: {name}");
 
     private static void ApplyLayout(MainWindow window)
     {

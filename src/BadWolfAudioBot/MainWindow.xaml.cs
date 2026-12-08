@@ -27,12 +27,16 @@ public partial class MainWindow : Window
     private bool busy, streaming, closing, allowClose;
     private ulong? activeChannelId;
 
+    private TextBlock VersionText => (TextBlock)MainTabs.Template.FindName("VersionText", MainTabs);
+    private Button ThemeToggle => (Button)MainTabs.Template.FindName("ThemeToggle", MainTabs);
+
     public MainWindow() : this(new SettingsStore()) { }
 
     internal MainWindow(SettingsStore settingsStore, Spotify.SettingsStore? spotifyStore = null)
     {
         this.settingsStore = settingsStore;
         InitializeComponent();
+        MainTabs.ApplyTemplate();
         VersionText.Text = "v" + typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
         meter.Tick += (_, _) => LevelBar.Value = relay?.Peak ?? 0;
         LoadPreferences();

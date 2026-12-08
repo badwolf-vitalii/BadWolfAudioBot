@@ -12,6 +12,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -33,8 +34,8 @@
                 </DockPanel>
             </StackPanel>
         </Border>
-        <Expander Grid.Row="1" Header="Spotify API settings and playback controls" Foreground="{DynamicResource InkBrush}" Margin="0,0,0,7">
-            <ScrollViewer MaxHeight="230" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <Expander x:Name="ApiSettings" Grid.Row="2" Header="Spotify API settings" Foreground="{DynamicResource InkBrush}" Margin="0,0,0,7">
+            <ScrollViewer MaxHeight="160" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Margin="0,6,0,0">
                 <Border Style="{StaticResource CardStyle}" Margin="0,0,0,10" Padding="14,12">
                     <StackPanel>
@@ -67,28 +68,39 @@
                                       SelectionChanged="Device_Changed" AutomationProperties.Name="Spotify Connect device"/>
                         </DockPanel>
 
-                        <Border Background="{DynamicResource SubtleBrush}" CornerRadius="6" Padding="10">
-                            <StackPanel>
-                                <TextBlock x:Name="TrackText" Text="No track information" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6"/>
-                                <TextBlock x:Name="TrackStatus" Text="Connect Spotify to get started." Style="{StaticResource HintStyle}"/>
-                            </StackPanel>
-                        </Border>
-                        <UniformGrid Columns="4" Margin="0,10,0,0" x:Name="Transport">
-                            <Button Content="Previous" Tag="Previous" Click="Transport_Click"/>
-                            <Button Content="Pause" Tag="Pause" Click="Transport_Click"/>
-                            <Button Content="Resume" Tag="Resume" Click="Transport_Click"/>
-                            <Button Content="Next" Tag="Next" Click="Transport_Click" Margin="0"/>
-                        </UniformGrid>
+
 
                         </StackPanel>
                     </Border>
                 </StackPanel>
             </ScrollViewer>
         </Expander>
-        <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+        <!-- Playback belongs to the main player, not the collapsible API settings.
+             Keep it ahead of the settings and outside the browser's HWND. -->
+        <Border x:Name="PlaybackToolbar" Grid.Row="1" Style="{StaticResource CardStyle}"
+                Padding="10,8" Margin="0,0,0,7">
+            <StackPanel>
+                <DockPanel Margin="0,0,0,7">
+                    <TextBlock x:Name="TrackStatus" DockPanel.Dock="Right" Text="Connect Spotify to get started."
+                               Foreground="{DynamicResource MutedBrush}" FontSize="12" TextTrimming="CharacterEllipsis"
+                               MaxWidth="240" Margin="12,0,0,0" VerticalAlignment="Center"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    <TextBlock x:Name="TrackText" Text="No track information" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                </DockPanel>
+                <UniformGrid x:Name="Transport" Columns="4">
+                    <Button Content="Previous" Tag="Previous" Click="Transport_Click" MinHeight="30"/>
+                    <Button Content="Pause" Tag="Pause" Click="Transport_Click" MinHeight="30"/>
+                    <Button Content="Resume" Tag="Resume" Click="Transport_Click" MinHeight="30"/>
+                    <Button Content="Next" Tag="Next" Click="Transport_Click" MinHeight="30" Margin="0"/>
+                </UniformGrid>
+            </StackPanel>
+        </Border>
+        <Border Grid.Row="3" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
             <wv2:WebView2 x:Name="SpotifyBrowser" AutomationProperties.Name="Embedded Spotify Web Player"/>
         </Border>
-        <TextBlock Grid.Row="3" x:Name="StatusText" Text="Sign in to the embedded player. Connect the API for play-first-result controls."
+        <TextBlock Grid.Row="4" x:Name="StatusText" Text="Sign in to the embedded player. Connect the API for play-first-result controls."
                    Style="{StaticResource HintStyle}" Margin="0,6,0,0" TextWrapping="Wrap"/>
     </Grid>
 </UserControl>
