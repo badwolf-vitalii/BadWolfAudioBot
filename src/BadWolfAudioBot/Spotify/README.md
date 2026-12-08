@@ -22,6 +22,12 @@ This is a local personal-use controller. It requests only user-read-playback-sta
 
 Use **Forget account** to remove the locally stored authorization. To revoke Spotify access itself, visit [Spotify account apps](https://www.spotify.com/account/apps/). Spotify content is for authorized personal playback; the controller does not grant broadcasting or redistribution rights. See [Spotify Developer Policy](https://developer.spotify.com/policy) and [Spotify Privacy Policy](https://www.spotify.com/legal/privacy-policy/).
 
+## Account and device diagnostics
+
+Spotify Connect devices belong to the authorized Spotify account, not to the shared Premium subscription. With two separate Duo accounts, sign in to the same intended account in the embedded player and the external OAuth browser. Forget account removes only the saved API authorization. To change the embedded player's account, use its own Log out and Log in controls. Use the Client ID registered for your intended app.
+
+After connecting or refreshing, the API account display name appears in Spotify API settings when profile lookup succeeds. No additional OAuth scopes are requested. For device-discovery troubleshooting, the local `%LOCALAPPDATA%/BadWolfAudioBot/Logs/voice.log` records HTTP status, token grant type, client ID suffix, reported requested scopes, returned device names and IDs, active/restricted flags, filtering decisions, selected device, current playback device, embedded browser audio status and API account display name. Device names/IDs and display names may identify your devices or account; review or redact those fields before sharing logs. Tokens, authorization headers, secrets, email addresses, search queries, raw HTTP bodies and audio are not logged. The existing bounded log rotation applies. Profile lookup uses one extra request per successfully verified session, and no new periodic polling is introduced.
+
 ## Embedded playback requirements
 
 Install the [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if it is missing. Spotify documents supported desktop browsers, not WebView2. A loaded page or a successful API response is not proof of working audio: verify actual track playback in the embedded view. The browser status indicates whether the document is producing audio. If Spotify rejects protected playback, the application reports the situation without attempting to bypass DRM. Sign-in persistence depends on Spotify's session validity.

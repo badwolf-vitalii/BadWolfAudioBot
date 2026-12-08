@@ -26,17 +26,54 @@ internal sealed class SpotifyApi
     private readonly HttpClient http;
     private readonly string clientId;
     private readonly Action<string?> saveRefreshToken;
+    private readonly Action<string>? diagnostics;
     private string? refreshToken;
     private string? accessToken;
     private DateTimeOffset expiresAt;
 
-    internal SpotifyApi(HttpClient http, string clientId, string? refreshToken, Action<string?> saveRefreshToken)
+    internal SpotifyApi(HttpClient http, string clientId, string? refreshToken, Action<string?> saveRefreshToken,
+        Action<string>? diagnostics = null)
     {
         this.http = http;
         this.clientId = clientId;
         this.refreshToken = refreshToken;
         this.saveRefreshToken = saveRefreshToken;
+        this.diagnostics = diagnostics;
     }
+
+    // Log only selected fields. Never include request/response bodies, authorization
+    // headers, search queries, callback URLs, OAuth codes or code verifiers.
+    private void Log(string message)
+    {
+        if (diagnostics is null) return;
+        foreach (string? secret in new[] { accessToken, refreshToken, clientId })
+            if (!string.IsNullOrEmpty(secret))
+                message = message.Replace(secret, "[redacted]", StringComparison.Ordinal);
+        diagnostics(message);
+    }
+
+    private static string Field(string? value) =>
+        value is null ? "<missing>" : JsonSerializer.Serialize(value.Length > 256 ? value[..256] + "..." : value);
+
+    private static string Flag(JsonElement item, string name) =>
+        item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value)
+            ? value.ValueKind switch
+            {
+                JsonValueKind.True => "true",
+                JsonValueKind.False => "false",
+                _ => "<unknown>"
+            } : "<missing>";
+
+    private static string DescribeDevice(JsonElement device) =>
+        $"name={Field(String(device, "name"))}; id={Field(String(device, "id"))}; type={Field(String(device, "type"))}; " +
+        $"is_active={Flag(device, "is_active")}; is_restricted={Flag(device, "is_restricted")}";
+
+    internal void LogRefreshState(bool? browserPlaying, SpotifyDevice? previous) =>
+        Log($"Refresh: embedded browser playing={browserPlaying?.ToString() ?? "not initialized"}; previous selection id={Field(previous?.Id)}.");
+
+    internal void LogSelection(SpotifyDevice? selected) =>
+        Log(selected is null ? "Device selection: none." :
+            $"Device selection: name={Field(selected.Name)}; id={Field(selected.Id)}; active={selected.Active}.");
 
     internal bool HasSession => !string.IsNullOrEmpty(refreshToken);
 
@@ -60,12 +97,19 @@ internal sealed class SpotifyApi
 
     private async Task RequestTokenAsync(Dictionary<string, string> fields, CancellationToken ct)
     {
+        string grantType = fields["grant_type"];
+        string appSuffix = clientId.Length >= 8 ? clientId[^8..] : "<unavailable>";
+        Log($"OAuth {grantType}; client ID suffix={appSuffix}.");
         using var content = new FormUrlEncodedContent(fields);
         using var response = await http.PostAsync("https://accounts.spotify.com/api/token", content, ct);
+        Log($"POST /api/token ({grantType}): HTTP {(int)response.StatusCode}.");
         using var json = await ReadJsonAsync(response, ct);
         var root = json.RootElement;
         if (!response.IsSuccessStatusCode)
         {
+            string? error = String(root, "error");
+            Log("OAuth error: " + (error is "invalid_grant" or "invalid_client" or "invalid_request" or "invalid_scope" or "unauthorized_client"
+                ? error : "<other or missing>") + ".");
             if (fields["grant_type"] == "refresh_token" && String(root, "error") == "invalid_grant")
             {
                 Forget();
@@ -86,6 +130,18 @@ internal sealed class SpotifyApi
         refreshToken = nextRefresh;
         accessToken = nextAccess;
         expiresAt = DateTimeOffset.UtcNow.AddSeconds(seconds);
+        string? scope = String(root, "scope");
+        if (scope is null)
+            Log("OAuth granted scopes: not included in this response.");
+        else
+        {
+            // Only log recognized scope names, not arbitrary response strings.
+            string[] requested = SpotifyOAuth.Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var granted = scope.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            Log("OAuth granted requested scopes: " + string.Join(" ", requested.Where(granted.Contains)) +
+                "; missing requested scopes: " + string.Join(" ", requested.Where(x => !granted.Contains(x))) +
+                $"; other scope count={granted.Count(x => !requested.Contains(x))}.");
+        }
     }
 
     internal void Forget()
@@ -104,7 +160,16 @@ internal sealed class SpotifyApi
             using var request = new HttpRequestMessage(method, "https://api.spotify.com/v1/" + path);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             if (body is not null) request.Content = JsonContent.Create(body);
-            var response = await http.SendAsync(request, ct);
+            string endpoint = path.Split('?')[0];
+            HttpResponseMessage response;
+            try { response = await http.SendAsync(request, ct); }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+            {
+                Log($"{method} /v1/{endpoint}: {ex.GetType().Name}.");
+                throw;
+            }
+            Log($"{method} /v1/{endpoint}: HTTP {(int)response.StatusCode}; attempt={attempt + 1}." +
+                (response.Headers.RetryAfter?.Delta is TimeSpan retry ? $" Retry-After={Math.Ceiling(retry.TotalSeconds)}s." : ""));
             if (response.IsSuccessStatusCode) return response;
             if (response.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
             {
@@ -113,7 +178,11 @@ internal sealed class SpotifyApi
                 continue;
             }
             using (response)
-                throw await ResponseErrorAsync(response, ct);
+            {
+                var error = await ResponseErrorAsync(response, ct);
+                Log($"{method} /v1/{endpoint}: {error.Message}");
+                throw error;
+            }
         }
     }
 
@@ -150,13 +219,23 @@ internal sealed class SpotifyApi
         using var response = await SendAsync(HttpMethod.Get, "me/player/devices", null, ct);
         using var json = await ReadJsonAsync(response, ct);
         var result = new List<SpotifyDevice>();
-        if (json.RootElement.TryGetProperty("devices", out var devices) && devices.ValueKind == JsonValueKind.Array)
+        if (json.RootElement.ValueKind == JsonValueKind.Object &&
+            json.RootElement.TryGetProperty("devices", out var devices) && devices.ValueKind == JsonValueKind.Array)
+        {
+            Log($"Devices returned by Spotify: {devices.GetArrayLength()}.");
             foreach (var device in devices.EnumerateArray())
             {
                 string? id = String(device, "id");
-                if (string.IsNullOrEmpty(id) || True(device, "is_restricted")) continue;
+                bool restricted = True(device, "is_restricted");
+                string disposition = string.IsNullOrEmpty(id) ? "excluded: missing ID" :
+                    restricted ? "excluded: restricted" : "included";
+                Log($"Device: {DescribeDevice(device)}; {disposition}.");
+                if (string.IsNullOrEmpty(id) || restricted) continue;
                 result.Add(new(id, String(device, "name") ?? "Spotify device", True(device, "is_active")));
             }
+        }
+        else Log("Devices response has no valid devices array.");
+        Log($"Controllable devices after filtering: {result.Count}.");
         return result;
     }
 
@@ -193,12 +272,30 @@ internal sealed class SpotifyApi
         using var response = await SendAsync(method, $"me/player/{endpoint}?device_id=" + Uri.EscapeDataString(deviceId), null, ct);
     }
 
+    // GET /me needs no extra scopes for the display name. Do not retain or
+    // log email, account identifiers, subscription details or raw profile JSON.
+    internal async Task<string?> GetAccountDisplayNameAsync(CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Get, "me", null, ct);
+        using var json = await ReadJsonAsync(response, ct);
+        string? name = String(json.RootElement, "display_name");
+        Log($"Authorized Spotify account display name={Field(name)}.");
+        return name;
+    }
+
     internal async Task<(SpotifyTrack? Track, bool Playing)> GetPlaybackAsync(CancellationToken ct)
     {
         using var response = await SendAsync(HttpMethod.Get, "me/player", null, ct);
-        if (response.StatusCode == HttpStatusCode.NoContent) return (null, false);
+        if (response.StatusCode == HttpStatusCode.NoContent)
+        {
+            Log("Current playback: no active playback (204).");
+            return (null, false);
+        }
         using var json = await ReadJsonAsync(response, ct);
         var root = json.RootElement;
+        Log($"Current playback: is_playing={Flag(root, "is_playing")}; " +
+            (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("device", out var device) &&
+                device.ValueKind == JsonValueKind.Object ? DescribeDevice(device) : "no device returned") + ".");
         var track = root.TryGetProperty("item", out var item) ? ParseTrack(item) : null;
         return (track, True(root, "is_playing"));
     }

@@ -29,12 +29,13 @@ Check(SpotifyOAuth.ParseCallback("GET /callback?error=access_denied&state=state 
 var handler = new QueueHandler();
 using var http = new HttpClient(handler);
 string? saved = null;
-var api = new SpotifyApi(http, "test-client", null, token => saved = token);
+var diagnosticMessages = new List<string>();
+var api = new SpotifyApi(http, "test-client", null, token => saved = token, diagnosticMessages.Add);
 handler.Add(HttpMethod.Post, "https://accounts.spotify.com/api/token", (request, body) =>
 {
     Check(body.Contains("grant_type=authorization_code") && body.Contains("code_verifier=" + verifier) &&
         body.Contains("client_id=test-client") && !body.Contains("client_secret"), "PKCE code exchange");
-    return Reply(HttpStatusCode.OK, """{"access_token":"access1","refresh_token":"refresh1","expires_in":3600}""");
+    return Reply(HttpStatusCode.OK, """{"access_token":"access1","refresh_token":"refresh1","expires_in":3600,"scope":"user-read-playback-state user-modify-playback-state"}""");
 });
 await api.ExchangeCodeAsync(new AuthorizationGrant("test-code", verifier), default);
 Check(api.HasSession && saved == "refresh1", "refresh token saved after authorization");
@@ -45,6 +46,29 @@ handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player/devices", (r,b
 });
 var devices = await api.GetDevicesAsync(default);
 Check(devices.Count == 1 && devices[0].Id == "device1" && devices[0].Active, "filter uncontrollable devices");
+api.LogRefreshState(true, null);
+api.LogSelection(devices[0]);
+handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me", (r,b) =>
+    Reply(HttpStatusCode.OK, """{"display_name":"Second account","email":"private-email@example.invalid","account_id":"private-account-identifier"}"""));
+Check(await api.GetAccountDisplayNameAsync(default) == "Second account", "identify authorized account without extra scopes");
+handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player", (r,b) =>
+    Reply(HttpStatusCode.OK, """{"is_playing":true,"device":{"id":"device1","name":"Desktop","is_active":true,"is_restricted":false}}"""));
+Check((await api.GetPlaybackAsync(default)).Playing, "current device diagnostics");
+handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player/devices", (r,b) =>
+    Reply(HttpStatusCode.OK, """{"devices":[]}"""));
+Check((await api.GetDevicesAsync(default)).Count == 0, "empty server device list");
+string messages = string.Join("\n", diagnosticMessages);
+Check(messages.Contains("GET /v1/me/player/devices: HTTP 200") &&
+    messages.Contains("Devices returned by Spotify: 3") && messages.Contains("excluded: restricted") &&
+    messages.Contains("excluded: missing ID") && messages.Contains("Controllable devices after filtering: 1") &&
+    messages.Contains("Devices returned by Spotify: 0") && messages.Contains("Device selection: name="),
+    "log server device count, filter decisions and selection");
+Check(messages.Contains("OAuth granted requested scopes: user-read-playback-state user-modify-playback-state") &&
+    messages.Contains("Second account") && messages.Contains("Current playback: is_playing=true"),
+    "log actual granted scopes, authorized account and current device");
+Check(!new[] { "access1", "refresh1", "test-client", "test-code", verifier,
+    "private-email@example.invalid", "private-account-identifier" }.Any(messages.Contains),
+    "diagnostics exclude tokens, OAuth credentials and unrelated profile fields");
 handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/search?type=track&limit=1&q=Song%20%26%20Artist", (r,b) =>
     Reply(HttpStatusCode.OK, """{"tracks":{"items":[{"uri":"spotify:track:first","name":"First","artists":[{"name":"Artist"}]},{"uri":"spotify:track:second","name":"Second"}]}}"""));
 var track = await api.SearchFirstAsync("Song & Artist", default);
@@ -64,7 +88,7 @@ handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/search?type=track&limit=
 try { await api.SearchFirstAsync("Unavailable", default); throw new Exception("Unplayable result accepted"); }
 catch (SpotifyException ex) { Check(ex.Message.Contains("not playable"), "unplayable first result rejected"); }
 
-var restored = new SpotifyApi(http, "test-client", saved, token => saved = token);
+var restored = new SpotifyApi(http, "test-client", saved, token => saved = token, diagnosticMessages.Add);
 handler.Add(HttpMethod.Post, "https://accounts.spotify.com/api/token", (r,b) =>
 {
     Check(b.Contains("grant_type=refresh_token") && b.Contains("refresh_token=refresh1") &&
@@ -99,6 +123,12 @@ handler.Add(HttpMethod.Post, "https://accounts.spotify.com/api/token", (r,b) =>
 try { await expired.GetDevicesAsync(default); throw new Exception("Expired grant accepted"); }
 catch (SpotifyException ex) { Check(ex.Message.Contains("expired") && !expired.HasSession && saved is null, "expired grant requires authorization again"); }
 Check(handler.Remaining == 0, "all expected HTTP requests consumed");
+messages = string.Join("\n", diagnosticMessages);
+Check(messages.Contains("HTTP 401") && messages.Contains("attempt=2") &&
+    messages.Contains("HTTP 429") && messages.Contains("quota exceeded") &&
+    messages.Contains("OAuth granted scopes: not included"), "log retry, quota and omitted scopes");
+Check(!new[] { "Song & Artist", "Song%20%26%20Artist", "access2", "refresh2", "access3" }.Any(messages.Contains),
+    "HTTP diagnostics exclude search parameters and refreshed credentials");
 
 if (OperatingSystem.IsWindows())
 {

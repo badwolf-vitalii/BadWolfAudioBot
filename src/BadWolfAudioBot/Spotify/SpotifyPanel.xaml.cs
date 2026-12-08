@@ -20,6 +20,7 @@ public partial class SpotifyPanel : UserControl
     private readonly CancellationTokenSource shutdown = new();
     private ControllerSettings settings = new();
     private SpotifyApi? api;
+    private SpotifyApi? identifiedApi;
     private bool busy, closing, initialized;
     private Task operation = Task.CompletedTask;
     private Task? closeTask;
@@ -67,7 +68,7 @@ public partial class SpotifyPanel : UserControl
                 ClientId = clientId,
                 ProtectedRefreshToken = token is null ? null : SettingsStore.Protect(token)
             });
-        });
+        }, message => DiagnosticLog.Write("Spotify API", message));
 
     private static bool IsClientId(string value) =>
         value.Length == 32 && value.All(Uri.IsHexDigit);
@@ -91,6 +92,11 @@ public partial class SpotifyPanel : UserControl
         bool ready = !busy && !closing;
         bool device = DeviceBox.SelectedItem is SpotifyDevice;
         AccountState.Text = signedIn ? "AUTHORIZED" : "NOT CONNECTED";
+        if (!signedIn && ApiAccountText is not null)
+        {
+            ApiAccountText.Text = "API account: not connected";
+            identifiedApi = null;
+        }
         AccountState.SetResourceReference(TextBlock.ForegroundProperty, signedIn ? "SuccessBrush" : "MutedBrush");
         ClientIdBox.IsReadOnly = signedIn || !ready;
         ConnectButton.IsEnabled = ready && !signedIn;
@@ -113,10 +119,10 @@ public partial class SpotifyPanel : UserControl
         busy = true;
         UpdateControls();
         try { await action(shutdown.Token); }
-        catch (SpotifyException ex) { if (!closing) StatusText.Text = ex.Message; }
-        catch (HttpRequestException) { if (!closing) StatusText.Text = "Could not reach Spotify. Check the network and try again."; }
-        catch (OperationCanceledException) { if (!closing) StatusText.Text = "Spotify request timed out or was cancelled."; }
-        catch (Exception) { if (!closing) StatusText.Text = "Spotify operation failed. Check the application settings and try again."; }
+        catch (SpotifyException ex) { DiagnosticLog.Write("Spotify API", ex.Message); if (!closing) StatusText.Text = ex.Message; }
+        catch (HttpRequestException) { DiagnosticLog.Write("Spotify API", "Network request failed."); if (!closing) StatusText.Text = "Could not reach Spotify. Check the network and try again."; }
+        catch (OperationCanceledException) { if (!closing) { DiagnosticLog.Write("Spotify API", "Request timed out or was cancelled."); StatusText.Text = "Spotify request timed out or was cancelled."; } }
+        catch (Exception ex) { DiagnosticLog.Write("Spotify API", $"Operation failed: {ex.GetType().Name}."); if (!closing) StatusText.Text = "Spotify operation failed. Check the application settings and try again."; }
         finally
         {
             busy = false;
@@ -246,11 +252,14 @@ public partial class SpotifyPanel : UserControl
     {
         var current = api ?? throw new SpotifyException("Connect Spotify first.");
         StatusText.Text = "Refreshing Spotify devices…";
-        string? selected = (DeviceBox.SelectedItem as SpotifyDevice)?.Id;
+        var previous = DeviceBox.SelectedItem as SpotifyDevice;
+        current.LogRefreshState(SpotifyBrowser.CoreWebView2?.IsDocumentPlayingAudio, previous);
+        string? selected = previous?.Id;
         var devices = await current.GetDevicesAsync(ct);
         if (closing) return;
         DeviceBox.ItemsSource = devices;
         DeviceBox.SelectedItem = devices.FirstOrDefault(x => x.Id == selected) ?? devices.FirstOrDefault(x => x.Active);
+        current.LogSelection(DeviceBox.SelectedItem as SpotifyDevice);
         var playback = await current.GetPlaybackAsync(ct);
         if (closing) return;
         TrackText.Text = playback.Track?.Label ?? "No track information";
@@ -258,6 +267,26 @@ public partial class SpotifyPanel : UserControl
         StatusText.Text = devices.Count == 0
             ? "No controllable Spotify device. Sign in to the embedded player and start a track, then refresh."
             : DeviceBox.SelectedItem is null ? "Select the Spotify device you want to control." : "Ready. Search for a track or use the playback controls.";
+        // One successful profile read per authorization/session, not polling.
+        // Device discovery and playback state keep working if profile lookup fails.
+        if (!ReferenceEquals(identifiedApi, current))
+        {
+            try
+            {
+                string? name = await current.GetAccountDisplayNameAsync(ct);
+                if (closing) return;
+                ApiAccountText.Text = "API account: " + (string.IsNullOrWhiteSpace(name) ? "(name unavailable)" : name);
+                identifiedApi = current;
+            }
+            catch (Exception ex) when (ex is SpotifyException or HttpRequestException or JsonException)
+            {
+                if (!closing)
+                {
+                    ApiAccountText.Text = "API account: could not verify";
+                    DiagnosticLog.Write("Spotify API", $"Profile lookup failed: {ex.GetType().Name}.");
+                }
+            }
+        }
     }
 
     private void Device_Changed(object sender, SelectionChangedEventArgs e) => UpdateControls();

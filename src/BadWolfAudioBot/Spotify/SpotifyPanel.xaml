@@ -45,6 +45,8 @@
                             </Border>
                             <TextBlock Text="Spotify account" Style="{StaticResource SectionTitleStyle}" VerticalAlignment="Center"/>
                         </DockPanel>
+                        <TextBlock x:Name="ApiAccountText" Text="API account: not verified yet"
+                                   Style="{StaticResource HintStyle}" TextWrapping="Wrap" Margin="0,0,0,6"/>
                         <TextBlock Text="Client ID" Style="{StaticResource FieldLabelStyle}"/>
                         <DockPanel>
                             <Button x:Name="ConnectButton" DockPanel.Dock="Right" Style="{StaticResource PrimaryButtonStyle}" Content="Connect Spotify"
