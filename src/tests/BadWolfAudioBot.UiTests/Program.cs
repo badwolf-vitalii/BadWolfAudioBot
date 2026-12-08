@@ -2,13 +2,19 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 using BadWolfAudioBot;
 
 internal static class Program
 {
     [STAThread]
-    public static void Main()
+    public static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--diagnostic-browser")
+        {
+            RunDiagnosticBrowserTest();
+            return;
+        }
         string directory = Path.Combine(Path.GetTempPath(), "BadWolfAudioBot.UiTests", Guid.NewGuid().ToString("N"));
         string path = Path.Combine(directory, "settings.json");
         var store = new SettingsStore(path);
@@ -107,6 +113,44 @@ internal static class Program
         {
             Environment.SetEnvironmentVariable("DISCORD_BOT_TOKEN", environmentToken);
             if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    // Real WebView2 navigation regression, independent of Spotify, Discord and
+    // audio hardware. The ordinary UI suite does not initialize the runtime.
+    private static void RunDiagnosticBrowserTest()
+    {
+        string profile = Path.Combine(Path.GetTempPath(), "BadWolfAudioBot.UiTests", Guid.NewGuid().ToString("N"));
+        var app = new App();
+        app.InitializeComponent();
+        app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        var dialog = new WebViewAudioDiagnosticWindow(profile);
+        var button = Find<Button>(dialog, "PlayToneButton");
+        var result = Find<TextBlock>(dialog, "ResultText");
+        var frame = new DispatcherFrame();
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        timer.Tick += (_, _) =>
+        {
+            if (button.IsEnabled || elapsed.Elapsed >= TimeSpan.FromSeconds(30))
+                frame.Continue = false;
+        };
+        try
+        {
+            dialog.Show();
+            timer.Start();
+            Dispatcher.PushFrame(frame);
+            Check(button.IsVisible && button.IsEnabled, "real local browser page loaded: " + result.Text);
+            Check(result.Text.StartsWith("Ready.", StringComparison.Ordinal), "readiness shown after browser controls verified");
+        }
+        finally
+        {
+            timer.Stop();
+            dialog.Close();
+            app.Shutdown();
+            try { if (Directory.Exists(profile)) Directory.Delete(profile, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 
