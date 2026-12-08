@@ -8,6 +8,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BadWolfAudioBot.AudioTests"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BadWolfAudioBot.UiTests", "tests\BadWolfAudioBot.UiTests\BadWolfAudioBot.UiTests.csproj", "{3B9826AB-E8B3-4AD4-8E9D-41F1B514394F}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BadWolfSpotifyController", "BadWolfSpotifyController\BadWolfSpotifyController.csproj", "{E5827867-B7BD-4C28-9097-D06DD7D56AB7}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BadWolfSpotifyController.Tests", "tests\BadWolfSpotifyController.Tests\BadWolfSpotifyController.Tests.csproj", "{42E267A4-F4B5-4A56-AF02-7AA6B9EE7217}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -26,5 +30,13 @@ Global
 		{3B9826AB-E8B3-4AD4-8E9D-41F1B514394F}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{3B9826AB-E8B3-4AD4-8E9D-41F1B514394F}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{3B9826AB-E8B3-4AD4-8E9D-41F1B514394F}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E5827867-B7BD-4C28-9097-D06DD7D56AB7}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E5827867-B7BD-4C28-9097-D06DD7D56AB7}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E5827867-B7BD-4C28-9097-D06DD7D56AB7}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E5827867-B7BD-4C28-9097-D06DD7D56AB7}.Release|Any CPU.Build.0 = Release|Any CPU
+		{42E267A4-F4B5-4A56-AF02-7AA6B9EE7217}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{42E267A4-F4B5-4A56-AF02-7AA6B9EE7217}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{42E267A4-F4B5-4A56-AF02-7AA6B9EE7217}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{42E267A4-F4B5-4A56-AF02-7AA6B9EE7217}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

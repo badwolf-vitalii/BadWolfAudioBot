@@ -58,6 +58,10 @@ The outgoing PCM stream is paced by the app; the UDP transport drains in-flight 
 
 The initial source prototype requires Windows end-to-end testing with a real bot. Compilation alone does not establish voice interoperability.
 
+## Optional standalone Spotify controller
+
+The solution also contains [BadWolfSpotifyController](src/BadWolfSpotifyController/README.md), an independent .NET 8 WPF application for personal Spotify playback. It uses official Spotify OAuth PKCE and Web API commands, remembers its authorization locally, and has no dependency on the Discord bot or audio capture. Select it as the startup project to use it separately.
+
 ## References
 
 - [Microsoft application loopback sample](https://github.com/microsoft/Windows-classic-samples/tree/main/Samples/ApplicationLoopback)
