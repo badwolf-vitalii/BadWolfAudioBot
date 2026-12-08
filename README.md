@@ -9,7 +9,7 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 - Modern WPF interface with light and dark themes, a connection/streaming indicator, and always-visible start/stop controls. Theme selection is remembered.
 - Bot token is remembered after a successful connection using Windows DPAPI (current-user scope), not plaintext. Use **Forget token** while disconnected to remove the locally saved credential.
 - 48 kHz stereo PCM with bounded buffering, silence on underrun and Opus transmission.
-- No microphone, recording, virtual audio cable, FFmpeg or Spotify integration. Only share audio you have permission to transmit.
+- No microphone, recording, virtual audio cable or FFmpeg. Spotify personal playback controls do not start audio capture. Only share audio you have permission to transmit.
 
 ## Requirements
 
@@ -34,6 +34,12 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 6. Press Stop streaming before switching sources. Closing the app stops capture and attempts to disconnect.
 
 ## Troubleshooting
+
+If restore reports `NU1100` for `Microsoft.Web.WebView2`, reload the solution after pulling the updated `src/NuGet.Config`. The repository explicitly enables both required feeds and maps WebView2 to NuGet.org, not Discord.Net. From the repository root, an explicit restore using only the repository configuration is available:
+
+    dotnet restore src/BadWolfAudioBot.sln --configfile src/NuGet.Config --force --no-cache
+
+If this fails, inspect the restore output and verify access to `https://api.nuget.org/v3/index.json`. Do not remove package source mapping or add untrusted feeds. The WebView2 NuGet SDK and the installed WebView2 Runtime are separate dependencies.
 
 If restoring after an update, reload the solution and rebuild so the patched Discord.Net WebSocket and DAVE assemblies are both used. A repeated `Welcome message lists unrecognized user ID` followed by voice close code 4021 indicates the known upstream MLS validation bug, not missing bot permissions. The log now records the loaded managed Discord.Net assembly versions at login.
 
