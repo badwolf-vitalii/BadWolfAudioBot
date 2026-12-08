@@ -9,6 +9,7 @@ using System.Windows.Interop;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using BadWolfAudioBot;
 
@@ -49,6 +50,30 @@ internal static class Program
             var slider = Find<Slider>(window, "VolumeSlider");
             var level = Find<ProgressBar>(window, "LevelBar");
 
+            Check(typeof(MainWindow).Assembly.GetName().Version?.ToString(3) == "0.3.0",
+                "application assembly version");
+            Check(window.Icon is BitmapSource { PixelWidth: >= 16, PixelHeight: >= 16 },
+                "custom WPF window icon loaded");
+            using (var iconStream = Application.GetResourceStream(new Uri(
+                "pack://application:,,,/BadWolfAudioBot;component/Assets/BadWolfAudioBot.ico"))?.Stream
+                ?? throw new Exception("Missing embedded application icon"))
+            using (var reader = new BinaryReader(iconStream))
+            {
+                Check(reader.ReadUInt16() == 0 && reader.ReadUInt16() == 1, "valid ICO resource");
+                int count = reader.ReadUInt16();
+                var sizes = new List<int>();
+                for (int i = 0; i < count; i++)
+                {
+                    int width = reader.ReadByte();
+                    int height = reader.ReadByte();
+                    Check(width == height, "square icon frame");
+                    sizes.Add(width == 0 ? 256 : width);
+                    reader.ReadBytes(6);
+                    uint length = reader.ReadUInt32(), offset = reader.ReadUInt32();
+                    Check(length > 0 && (long)offset + length <= iconStream.Length, "valid ICO frame boundaries");
+                }
+                Check(sizes.SequenceEqual(new[] { 16, 24, 32, 48, 64, 128, 256 }), "all Windows icon sizes embedded");
+            }
             Check(password.Password == dummy, "saved token loaded into password field");
             Check(slider.Value == 24 && Find<TextBlock>(window, "VolumeText").Text == "24%",
                 "saved volume loaded into slider and label");
@@ -76,7 +101,7 @@ internal static class Program
             var version = Find<TextBlock>(window, "VersionText");
             Check(ReferenceEquals(identity.Parent, headerTabs.Parent) &&
                 ReferenceEquals(toggle.Parent, headerTabs.Parent), "identity, tabs and theme switch share one header row");
-            Check(header.ActualHeight <= 48 && version.Text.StartsWith("v"), "compact header and version visible");
+            Check(header.ActualHeight <= 48 && version.Text == "v0.3.0", "compact header and updated version visible");
             var root = (FrameworkElement)window.Content;
             root.Measure(new Size(580, 600));
             root.Arrange(new Rect(0, 0, 580, 600));

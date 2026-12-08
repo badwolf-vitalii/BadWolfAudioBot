@@ -2,6 +2,7 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <Style x:Key="AppWindowStyle" TargetType="Window">
+        <Setter Property="Icon" Value="pack://application:,,,/BadWolfAudioBot;component/Assets/BadWolfAudioBot.ico"/>
         <Setter Property="Background" Value="{DynamicResource CanvasBrush}"/>
         <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
         <Setter Property="FontFamily" Value="Segoe UI"/>

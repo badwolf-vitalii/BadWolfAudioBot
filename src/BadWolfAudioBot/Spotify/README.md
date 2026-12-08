@@ -1,5 +1,7 @@
 # Spotify tab
 
+Included in BadWolfAudioBot 0.3.0.
+
 The Spotify tab in BadWolfAudioBot hosts the official Spotify Web Player in Microsoft Edge WebView2 and provides optional personal playback controls through the official Spotify Web API. There is one desktop window and one application executable. Spotify playback commands do not start or configure Discord audio capture.
 
 ## Setup
