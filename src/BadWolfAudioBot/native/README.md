@@ -1,0 +1,1 @@
+Place compatible Windows x64 native libraries required by Discord.Net voice here (Opus, sodium and libdave, as needed by the installed version). The project copies DLLs to build and publish output. No native binary is bundled. See the root README for links.
