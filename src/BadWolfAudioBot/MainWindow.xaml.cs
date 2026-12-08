@@ -75,6 +75,7 @@ public partial class MainWindow : Window
             token = TokenBox.Password.Trim();
             if (token.Length == 0) { StatusText.Text = "Enter your Discord bot token."; return; }
             NativeVoiceDependencies.Validate(AppContext.BaseDirectory);
+            DiagnosticLog.Write("Discord.Net", $"WebSocket: {typeof(DiscordSocketClient).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion}; DAVE: {typeof(Discord.LibDave.Dave).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion}");
             TokenBox.Clear();
             StatusText.Text = "Connecting to Discord…";
             var socket = new DiscordSocketClient(new DiscordSocketConfig
