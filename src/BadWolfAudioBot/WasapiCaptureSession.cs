@@ -7,7 +7,7 @@ namespace BadWolfAudioBot;
 // Own the WASAPI objects and capture loop on a single background MTA thread.
 internal static class WasapiCaptureSession
 {
-    public static void Run(AudioSource source, PcmBuffer buffer, TaskCompletionSource ready, CancellationToken stop)
+    public static void Run(AudioSource source, PcmBuffer buffer, TaskCompletionSource ready, CancellationToken stop, PcmBuffer? monitor = null)
     {
         stop.ThrowIfCancellationRequested();
         using var enumerator = source.IsDevice ? new MMDeviceEnumerator() : null;
@@ -50,7 +50,7 @@ internal static class WasapiCaptureSession
                             Array.Clear(packet, 0, bytes);
                         else if (bytes != 0)
                             Marshal.Copy(data, packet, 0, bytes);
-                        buffer.Add(packet.AsSpan(0, bytes));
+                        PcmBuffer.AddCapturedPacket(buffer, monitor, packet.AsSpan(0, bytes));
                     }
                     finally { capture.ReleaseBuffer(frames); }
                 }

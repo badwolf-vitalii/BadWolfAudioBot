@@ -142,7 +142,7 @@
                         <CheckBox x:Name="DiscordCommandsEnabled" Content="Allow Spotify playback commands from Discord"
                                   IsChecked="False" Margin="0,10,0,4"
                                   ToolTip="Allow members in the bot's active voice channel to control the selected Spotify device."/>
-                        <TextBlock x:Name="DiscordCommandsStatus" Text="Connect the bot to register /play, /stop, /pause, /resume, /next and /prev."
+                        <TextBlock x:Name="DiscordCommandsStatus" Text="Connect the bot to register playback and stream-volume commands."
                                    Style="{StaticResource HintStyle}" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
@@ -164,13 +164,13 @@
                                     Click="RefreshSources_Click" ToolTip="Refresh audio sources" AutomationProperties.Name="Refresh audio sources">
                                 <Path Style="{StaticResource RefreshIconStyle}"/>
                             </Button>
-                            <ComboBox x:Name="SourceBox" ItemTemplate="{StaticResource SourceTemplate}" MinHeight="34" AutomationProperties.Name="Audio source"/>
+                            <ComboBox x:Name="SourceBox" ItemTemplate="{StaticResource SourceTemplate}" MinHeight="34" SelectionChanged="Source_Changed" AutomationProperties.Name="Audio source"/>
                         </DockPanel>
                         <TextBlock x:Name="SourceHint" Style="{StaticResource HintStyle}" Margin="0,6,0,12"/>
                         <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,10,0,0">
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="88"/>
+                                    <ColumnDefinition Width="110"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="52"/>
                                 </Grid.ColumnDefinitions>
@@ -178,7 +178,7 @@
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
-                                <TextBlock Text="Volume" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <TextBlock Text="Stream volume" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <Slider x:Name="VolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" Value="100"
                                         ValueChanged="Volume_Changed" AutomationProperties.Name="Streaming volume"/>
                                 <TextBlock x:Name="VolumeText" Grid.Column="2" Text="100%" TextAlignment="Right" VerticalAlignment="Center" FontWeight="SemiBold"/>
@@ -187,6 +187,29 @@
                                              Margin="0,5,0,0" VerticalAlignment="Center" AutomationProperties.Name="Audio signal level"/>
                             </Grid>
                         </Border>
+                        <StackPanel x:Name="LocalMonitorPanel" Margin="0,12,0,0" Visibility="Collapsed">
+                            <CheckBox x:Name="LocalMonitorEnabled" Content="Enable local monitoring" Margin="0,0,0,6"
+                                      Checked="MonitorSettings_Changed" Unchecked="MonitorSettings_Changed"
+                                      ToolTip="Play a separate copy of the captured output-device audio locally while streaming."/>
+                            <TextBlock Text="Local output device" Style="{StaticResource FieldLabelStyle}"/>
+                            <ComboBox x:Name="LocalOutputBox" ItemTemplate="{StaticResource SourceTemplate}" MinHeight="34"
+                                      SelectionChanged="LocalOutput_Changed" AutomationProperties.Name="Local output device"/>
+                            <Grid Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="110"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="52"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Local volume" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <Slider x:Name="LocalVolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" Value="0"
+                                        ValueChanged="LocalVolume_Changed" AutomationProperties.Name="Local monitoring volume"/>
+                                <TextBlock x:Name="LocalVolumeText" Grid.Column="2" Text="0%" TextAlignment="Right"
+                                           VerticalAlignment="Center" FontWeight="SemiBold"/>
+                            </Grid>
+                            <TextBlock x:Name="LocalMonitorHint" Style="{StaticResource HintStyle}" TextWrapping="Wrap" Margin="0,5,0,0"
+                                       Text="Use a dedicated virtual playback endpoint as the source, with a different physical output for monitoring."/>
+                            <TextBlock x:Name="LocalMonitorStatus" Style="{StaticResource HintStyle}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                        </StackPanel>
                     </StackPanel>
                 </Border>
             </StackPanel>

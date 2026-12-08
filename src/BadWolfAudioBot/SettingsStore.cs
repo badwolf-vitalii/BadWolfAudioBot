@@ -10,6 +10,11 @@ internal sealed record AppSettings
 {
     public bool DarkTheme { get; init; }
     public double VolumePercent { get; init; } = 100;
+    public double LocalVolumePercent { get; init; } = 0;
+    public bool DeviceCaptureMode { get; init; }
+    public string? CaptureDeviceId { get; init; }
+    public bool LocalMonitorEnabled { get; init; }
+    public string? LocalOutputDeviceId { get; init; }
     public string? ProtectedBotToken { get; init; }
 }
 
@@ -33,7 +38,9 @@ internal sealed class SettingsStore
         return settings with
         {
             VolumePercent = double.IsFinite(settings.VolumePercent)
-                ? Math.Clamp(settings.VolumePercent, 0, 100) : 100
+                ? Math.Clamp(settings.VolumePercent, 0, 100) : 100,
+            LocalVolumePercent = double.IsFinite(settings.LocalVolumePercent)
+                ? Math.Clamp(settings.LocalVolumePercent, 0, 100) : 0
         };
     }
 

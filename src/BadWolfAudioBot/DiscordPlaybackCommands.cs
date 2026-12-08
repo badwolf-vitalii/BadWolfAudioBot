@@ -3,9 +3,9 @@ using Discord.WebSocket;
 
 namespace BadWolfAudioBot;
 
-internal enum ChatPlaybackAction { Play, Stop, Pause, Resume, Next, Previous }
+internal enum ChatPlaybackAction { Play, Stop, Pause, Resume, Next, Previous, Volume, VolumeUp, VolumeDown }
 
-internal sealed record ChatPlaybackRequest(ChatPlaybackAction Action, string? Song = null);
+internal sealed record ChatPlaybackRequest(ChatPlaybackAction Action, string? Song = null, int? Level = null);
 
 internal static class ChatPlaybackAccess
 {
@@ -26,7 +26,10 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         ("pause", "Pause the current track", ChatPlaybackAction.Pause),
         ("resume", "Resume the current track", ChatPlaybackAction.Resume),
         ("next", "Skip to the next track", ChatPlaybackAction.Next),
-        ("prev", "Go to the previous track", ChatPlaybackAction.Previous)
+        ("prev", "Go to the previous track", ChatPlaybackAction.Previous),
+        ("volume", "Show or set Discord streaming volume", ChatPlaybackAction.Volume),
+        ("volumeup", "Increase Discord streaming volume by 10 percentage points", ChatPlaybackAction.VolumeUp),
+        ("volumedown", "Decrease Discord streaming volume by 10 percentage points", ChatPlaybackAction.VolumeDown)
     ];
 
     private readonly DiscordSocketClient socket;
@@ -49,10 +52,16 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         if (definition.Action == ChatPlaybackAction.Play)
             builder.AddOption("song", ApplicationCommandOptionType.String, "Song title and optional artist",
                 isRequired: true, minLength: 1, maxLength: 500);
+        if (definition.Action == ChatPlaybackAction.Volume)
+            builder.AddOption("level", ApplicationCommandOptionType.Integer, "Stream volume (0-100); omit to show it",
+                isRequired: false, minValue: 0, maxValue: 100);
         return builder;
     }).ToArray();
 
-    internal static bool TryParse(string name, string? song, out ChatPlaybackRequest? request)
+    internal static bool TryParse(string name, string? song, out ChatPlaybackRequest? request) =>
+        TryParse(name, song, null, out request);
+
+    internal static bool TryParse(string name, string? song, long? level, out ChatPlaybackRequest? request)
     {
         request = null;
         foreach (var definition in Definitions)
@@ -64,11 +73,28 @@ internal sealed class DiscordPlaybackCommands : IDisposable
                 if (query.Length is 0 or > 500) return false;
                 request = new(definition.Action, query);
             }
+            else if (definition.Action == ChatPlaybackAction.Volume)
+            {
+                if (level is < 0 or > 100) return false;
+                request = new(definition.Action, Level: (int?)level);
+            }
             else request = new(definition.Action);
             return true;
         }
         return false;
     }
+
+    internal static bool IsVolumeCommand(ChatPlaybackAction action) =>
+        action is ChatPlaybackAction.Volume or ChatPlaybackAction.VolumeUp or ChatPlaybackAction.VolumeDown;
+
+    internal static double ResolveVolume(ChatPlaybackRequest request, double current) =>
+        Math.Clamp(request.Action switch
+        {
+            ChatPlaybackAction.Volume => (double?)request.Level ?? current,
+            ChatPlaybackAction.VolumeUp => current + 10,
+            ChatPlaybackAction.VolumeDown => current - 10,
+            _ => throw new ArgumentOutOfRangeException(nameof(request))
+        }, 0, 100);
 
     // Called on the WPF dispatcher; coalesce repeated server selection events.
     // Individual upserts do not delete any other application commands.
@@ -112,10 +138,12 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         {
             await interaction.DeferAsync(ephemeral: true);
             string? song = interaction.Data.Options.FirstOrDefault(x => x.Name == "song")?.Value as string;
+            object? rawLevel = interaction.Data.Options.FirstOrDefault(x => x.Name == "level")?.Value;
+            long? level = rawLevel switch { long value => value, int value => value, _ => null };
             string result;
             if (disposed) result = "The desktop controller is disconnecting.";
-            else if (!TryParse(interaction.Data.Name, song, out var request))
-                result = "Enter a non-empty song title of at most 500 characters.";
+            else if ((rawLevel is not null && level is null) || !TryParse(interaction.Data.Name, song, level, out var request))
+                result = "Invalid command argument. Enter a song title or a volume between 0 and 100.";
             else result = await execute(interaction, request!);
             if (result.Length > 1800) result = result[..1800] + "…";
             await interaction.FollowupAsync(result, ephemeral: true, allowedMentions: AllowedMentions.None);

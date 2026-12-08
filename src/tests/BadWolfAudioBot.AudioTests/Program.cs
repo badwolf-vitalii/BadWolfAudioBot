@@ -28,6 +28,29 @@ var peak = PcmBuffer.ApplyVolume(output, 0.5);
 Check(BinaryPrimitives.ReadInt16LittleEndian(output) == -16384 && peak == 0.5, "half volume and peak");
 Check(PcmBuffer.ApplyVolume(output, 0) == 0 && output.All(b => b == 0), "mute");
 
+var streamBuffer = new PcmBuffer(16);
+var monitorBuffer = new PcmBuffer(16);
+var original = new byte[8];
+BinaryPrimitives.WriteInt16LittleEndian(original, 12000);
+BinaryPrimitives.WriteInt16LittleEndian(original.AsSpan(2), -12000);
+PcmBuffer.AddCapturedPacket(streamBuffer, monitorBuffer, original);
+var localFrame = new byte[8];
+var streamFrame = new byte[8];
+monitorBuffer.Read(localFrame, 16);
+PcmBuffer.ApplyVolume(localFrame, 0);
+streamBuffer.Read(streamFrame, 16);
+PcmBuffer.ApplyVolume(streamFrame, 0.5);
+Check(localFrame.All(x => x == 0) && BinaryPrimitives.ReadInt16LittleEndian(streamFrame) == 6000 &&
+    BinaryPrimitives.ReadInt16LittleEndian(original) == 12000, "local mute never changes stream gain or source");
+PcmBuffer.AddCapturedPacket(streamBuffer, monitorBuffer, original);
+streamBuffer.Read(streamFrame, 16);
+PcmBuffer.ApplyVolume(streamFrame, 0);
+monitorBuffer.Read(localFrame, 16);
+PcmBuffer.ApplyVolume(localFrame, 0.25);
+Check(streamFrame.All(x => x == 0) && BinaryPrimitives.ReadInt16LittleEndian(localFrame) == 3000,
+    "stream mute never changes local monitoring");
+for (int i = 0; i < 10; i++) PcmBuffer.AddCapturedPacket(streamBuffer, monitorBuffer, original);
+Check(streamBuffer.Count == 16 && monitorBuffer.Count == 16, "both branches independently bounded");
 await GuardedUdpSocketTests.RunAsync();
 SettingsStoreTests.Run();
 

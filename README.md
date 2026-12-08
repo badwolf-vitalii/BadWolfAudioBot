@@ -79,6 +79,17 @@ The initial source prototype requires Windows end-to-end testing with a real bot
 
 BadWolfAudioBot has two tabs in the same window: **Audio relay** and **Spotify**. The Spotify tab provides personal playback controls through official Spotify OAuth PKCE and Web API commands and remembers its authorization locally. Both tabs use the same light/dark theme. The application name, version, tabs and theme switch share one compact header row. The Spotify playback toolbar stays visible above its collapsible API settings. Switching tabs keeps the existing audio connection, source and Spotify session; the global Start/Stop controls remain available. The Spotify tab embeds the official Web Player in WebView2 for personal playback. Its browser profile is persistent in `%LOCALAPPDATA%/BadWolfAudioBot/BrowserProfile/`. The player initializes at app startup, even when Audio relay is the selected tab. With saved API authorization, Connect devices refresh automatically at startup and after browser navigation or reload. The controller restores an unambiguous previously selected device if its ID changes and retries an explicitly rejected device command (HTTP 404) at most once on an updated matching ID. It does not poll continuously or start playback automatically. Open the API settings to authorize search-and-play and select a Spotify Connect device. Microsoft Edge WebView2 Runtime is required; Spotify DRM compatibility in embedded browsers is not guaranteed. The window list includes BadWolfAudioBot and defaults to this instance's main window when no previous selection is available. Refresh preserves a manually selected source while it is still available; output-device selection is unchanged. Only capture and transmit audio you have permission to share. See [Spotify setup and controls](src/BadWolfAudioBot/Spotify/README.md).
 
+## Independent local and Discord volume
+
+For authorized audio, use a dedicated virtual playback endpoint (for example [VB-CABLE](https://vb-audio.com/Cable/), installed separately) if the local listening level must differ from the relay level. The application does not install a driver, change Windows default devices or modify another application's mixer settings.
+
+1. In Windows Settings > System > Sound > Volume mixer, route only the desired source application to the virtual playback endpoint (for VB-CABLE, **CABLE Input**). Keep its mixer volume and the capture endpoint's volume at the intended source level. Leave Discord and other applications on the normal physical output.
+2. In BadWolfAudioBot choose **Output device**, refresh, and select that virtual playback endpoint, not the cable's recording endpoint.
+3. Enable **Local monitoring**, select your headphones/speakers as **Local output device**, and set **Local volume** and **Stream volume** independently. Disable any separate Windows “Listen to this device” routing for the cable.
+4. Start streaming. The captured PCM feeds two bounded queues: one for Discord, one for the local WASAPI render endpoint. Either volume may be 0%; changing one never changes the other. Local monitoring is active only during streaming and does not alter Windows mixer settings. At 0% the local stream renders silence.
+
+The source and local output must be distinct; same-endpoint monitoring is rejected to prevent a direct feedback loop. Only endpoint capture supports the optional monitor; ordinary application/window capture is unchanged. If the local output fails, Discord relay continues and a local warning is shown. Both gains, endpoint IDs, source mode and monitoring preference are remembered on normal close. Missing saved endpoints require explicit selection; no silent fallback to a different device. The device-level capture warning still applies: only route audio you have permission to share to the dedicated cable.
+
 ## Discord playback commands
 
 Enable **Allow Spotify playback commands from Discord** in the Audio relay tab after connecting the bot. Commands are registered in the selected server; the Discord installation must include the `applications.commands` scope (the ordinary bot installation normally includes it). If registration fails, check the bot installation and refresh the server list. No Message Content Intent is required.
@@ -91,8 +102,12 @@ Enable **Allow Spotify playback commands from Discord** in the Audio relay tab a
 | `/resume` | Resume playback |
 | `/next` | Next track |
 | `/prev` | Previous track |
+| `/volume level:35` | Set stream volume to 35% (0–100) |
+| `/volume` | Show current stream volume |
+| `/volumeup` | Increase stream volume by 10 percentage points |
+| `/volumedown` | Decrease stream volume by 10 percentage points |
 
-The desktop app must be running, Spotify authorized and a Connect device selected. Only members of the selected server who are in the bot's current live voice channel may control playback. Permission is off by default for each app launch, and can be revoked while streaming. The commands reuse the desktop playback controller, including device-ID recovery; they do not start a relay, join another channel, change the selected audio source or bypass media protections. Responses are private to the invoker. Spotify has no separate Stop endpoint, so Stop and Pause have the same playback effect. Only use playback and audio sharing where authorized.
+The desktop app must be running and streaming; Spotify playback commands also require Spotify authorization and a Connect device selected. Volume commands use the live relay slider, do not require Spotify authorization and never change local monitoring volume. Only members of the selected server who are in the bot's current live voice channel may control playback. Permission is off by default for each app launch, and can be revoked while streaming. The commands reuse the desktop playback controller, including device-ID recovery; they do not start a relay, join another channel, change the selected audio source or bypass media protections. Responses are private to the invoker. Spotify has no separate Stop endpoint, so Stop and Pause have the same playback effect. Only use playback and audio sharing where authorized.
 
 ## Application icon
 

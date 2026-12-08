@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     private Task operation = Task.CompletedTask;
     private bool busy, streaming, closing, allowClose;
     private ulong? activeChannelId;
+    private string? preferredCaptureDeviceId, preferredLocalOutputId;
 
     private TextBlock VersionText => (TextBlock)MainTabs.Template.FindName("VersionText", MainTabs);
     private Button ThemeToggle => (Button)MainTabs.Template.FindName("ThemeToggle", MainTabs);
@@ -70,6 +71,12 @@ public partial class MainWindow : Window
         ApplyTheme(settings.DarkTheme);
         VolumeSlider.Value = settings.VolumePercent;
         VolumeText.Text = $"{VolumeSlider.Value:0}%";
+        preferredCaptureDeviceId = settings.CaptureDeviceId;
+        preferredLocalOutputId = settings.LocalOutputDeviceId;
+        LocalVolumeSlider.Value = settings.LocalVolumePercent;
+        LocalVolumeText.Text = $"{LocalVolumeSlider.Value:0}%";
+        LocalMonitorEnabled.IsChecked = settings.LocalMonitorEnabled;
+        if (settings.DeviceCaptureMode) DeviceMode.IsChecked = true;
         try
         {
             // Explicit environment configuration takes priority over a saved token.
@@ -212,6 +219,7 @@ public partial class MainWindow : Window
         StartButton.IsEnabled = idle && connected && client!.ConnectionState == ConnectionState.Connected;
         StopButton.IsEnabled = streamStop is { IsCancellationRequested: false } && !closing;
         UpdateConnectionBadge();
+        UpdateMonitorControls();
     }
 
     private async void Login_Click(object sender, RoutedEventArgs e)
@@ -360,7 +368,7 @@ public partial class MainWindow : Window
         {
             await commands.EnsureRegisteredAsync(guild);
             if (IsCurrent())
-                DiscordCommandsStatus.Text = "Commands ready: /play, /stop, /pause, /resume, /next, /prev. Enable above and join the bot's live voice channel.";
+                DiscordCommandsStatus.Text = "Commands ready: /play, /stop, /pause, /resume, /next, /prev, /volume, /volumeup, /volumedown. Enable above and join the bot's live voice channel.";
         }
         catch (Exception ex)
         {
@@ -390,7 +398,18 @@ public partial class MainWindow : Window
 
         if (!Allowed() || streamStop is null)
             return Task.FromResult("Playback commands must be enabled in BadWolfAudioBot. Join the bot's active voice channel first.");
+        // Volume is relay-local and does not require Spotify authorization.
+        // The dispatcher serializes updates with the desktop slider.
+        if (DiscordPlaybackCommands.IsVolumeCommand(request.Action))
+            return Task.FromResult(ApplyStreamVolumeCommand(request));
         return spotifyPanel.ExecuteChatCommandAsync(request, Allowed, streamStop.Token);
+    }
+
+    internal string ApplyStreamVolumeCommand(ChatPlaybackRequest request)
+    {
+        if (request.Action != ChatPlaybackAction.Volume || request.Level.HasValue)
+            VolumeSlider.Value = DiscordPlaybackCommands.ResolveVolume(request, VolumeSlider.Value);
+        return $"Stream volume: {VolumeSlider.Value:0}%. Local volume unchanged.";
     }
 
     private void RefreshChannels()
@@ -425,15 +444,64 @@ public partial class MainWindow : Window
                 : "The selected window's audio process group is captured. For this app, the embedded browser's own process group is used. Other windows or tabs in a shared process may also be heard.";
             var sources = deviceMode ? AudioSource.Devices() : AudioSource.Windows();
             SourceBox.ItemsSource = sources;
-            SourceBox.SelectedItem = AudioSource.SelectAfterRefresh(sources, old,
-                Environment.ProcessId, new WindowInteropHelper(this).Handle);
+            SourceBox.SelectedItem = deviceMode
+                ? sources.FirstOrDefault(item => item.DeviceId == preferredCaptureDeviceId)
+                : AudioSource.SelectAfterRefresh(sources, old, Environment.ProcessId, new WindowInteropHelper(this).Handle);
+            if (deviceMode)
+            {
+                LocalOutputBox.ItemsSource = sources;
+                LocalOutputBox.SelectedItem = sources.FirstOrDefault(item => item.DeviceId == preferredLocalOutputId);
+            }
+            UpdateMonitorControls();
             if (sources.Count == 0) StatusText.Text = "No sources found. Open an application or connect a playback device, then refresh.";
         }
         catch (Exception ex)
         {
             SourceBox.ItemsSource = null;
+            LocalOutputBox.ItemsSource = null;
+            UpdateMonitorControls();
             StatusText.Text = $"Could not enumerate audio sources: {ex.Message}";
         }
+    }
+
+    private void Source_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (SourceBox?.SelectedItem is AudioSource { IsDevice: true } source)
+            preferredCaptureDeviceId = source.DeviceId;
+        UpdateMonitorControls();
+    }
+
+    private void LocalOutput_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (LocalOutputBox?.SelectedItem is AudioSource { IsDevice: true } output)
+            preferredLocalOutputId = output.DeviceId;
+        UpdateMonitorControls();
+    }
+
+    private void MonitorSettings_Changed(object sender, RoutedEventArgs e) => UpdateMonitorControls();
+
+    private void UpdateMonitorControls()
+    {
+        if (LocalMonitorPanel is null || LocalOutputBox is null || LocalVolumeSlider is null ||
+            LocalMonitorHint is null || DeviceMode is null || SourceBox is null || LocalMonitorEnabled is null) return;
+        bool deviceMode = DeviceMode.IsChecked == true;
+        bool enabled = LocalMonitorEnabled.IsChecked == true;
+        bool idle = !busy && streamStop is null && !closing;
+        LocalMonitorPanel.Visibility = deviceMode ? Visibility.Visible : Visibility.Collapsed;
+        LocalMonitorEnabled.IsEnabled = deviceMode && idle;
+        LocalOutputBox.IsEnabled = deviceMode && enabled && idle;
+        LocalVolumeSlider.IsEnabled = deviceMode && enabled && !closing;
+        var source = SourceBox.SelectedItem as AudioSource;
+        var output = LocalOutputBox.SelectedItem as AudioSource;
+        LocalMonitorHint.Text = enabled && !LocalAudioMonitor.IsValid(source, output)
+            ? "Select two different playback endpoints: a dedicated capture cable and your local output."
+            : "Route only the desired audio to the capture cable in Windows. Local monitoring runs during streaming; 0% is silent.";
+    }
+
+    private void LocalVolume_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (LocalVolumeText is not null) LocalVolumeText.Text = $"{e.NewValue:0}%";
+        if (relay is not null) relay.LocalVolume = e.NewValue / 100;
     }
 
     private void TestWindowAudio_Click(object sender, RoutedEventArgs e)
@@ -457,6 +525,16 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "Select an audio source and a voice channel first.";
             return;
+        }
+        AudioSource? localOutput = null;
+        if (source.IsDevice && LocalMonitorEnabled.IsChecked == true)
+        {
+            localOutput = LocalOutputBox.SelectedItem as AudioSource;
+            if (!LocalAudioMonitor.IsValid(source, localOutput))
+            {
+                StatusText.Text = "Choose a local output device different from the capture device, or disable local monitoring.";
+                return;
+            }
         }
         if (source.IsDevice && MessageBox.Show(this,
             "All audio played on this device may be transmitted, including private calls and notifications. Start sharing it?",
@@ -482,26 +560,35 @@ public partial class MainWindow : Window
                 return;
             }
         }
-        operation = StreamAsync(source, channel);
+        operation = StreamAsync(source, channel, localOutput);
         await operation;
     }
 
-    private async Task StreamAsync(AudioSource source, SocketVoiceChannel channel)
+    private async Task StreamAsync(AudioSource source, SocketVoiceChannel channel, AudioSource? localOutput)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
         streamStop = stop;
-        relay = new AudioRelay { Volume = VolumeSlider.Value / 100 };
+        var activeRelay = relay = new AudioRelay
+        {
+            Volume = VolumeSlider.Value / 100,
+            LocalVolume = LocalVolumeSlider.Value / 100
+        };
+        LocalMonitorStatus.Text = localOutput is null ? "" : "Starting local monitor…";
         activeChannelId = channel.Id;
         UpdateControls();
         StatusText.Text = $"Connecting to #{channel.Name}…";
         try
         {
-            await relay.RunAsync(source, channel, () =>
+            await activeRelay.RunAsync(source, channel, () =>
             {
                 streaming = true;
                 UpdateControls();
                 StatusText.Text = $"LIVE • #{channel.Name} • {source.Label}";
-            }, stop.Token);
+            }, stop.Token, localOutput, message => Post(() =>
+            {
+                if (!closing && ReferenceEquals(relay, activeRelay))
+                    LocalMonitorStatus.Text = message;
+            }));
             StatusText.Text = "Streaming stopped.";
         }
         catch (Exception ex)
@@ -516,6 +603,7 @@ public partial class MainWindow : Window
             relay = null;
             streamStop = null;
             LevelBar.Value = 0;
+            LocalMonitorStatus.Text = localOutput is null ? "" : "Local monitoring stopped.";
             UpdateControls();
         }
     }
@@ -534,10 +622,20 @@ public partial class MainWindow : Window
         if (closing) return;
         closing = true;
         VolumeSlider.IsEnabled = false;
-        // Save before asynchronous voice/browser shutdown, including when a
-        // stream is active. Preserve the existing theme and encrypted token.
-        if (settings.VolumePercent != VolumeSlider.Value)
-            TrySaveSettings(settings with { VolumePercent = VolumeSlider.Value });
+        LocalVolumeSlider.IsEnabled = false;
+        // Save both gains and explicitly chosen endpoint IDs, preserving the
+        // existing theme and encrypted token. Unavailable devices never fall
+        // back silently to a different endpoint.
+        var next = settings with
+        {
+            VolumePercent = VolumeSlider.Value,
+            LocalVolumePercent = LocalVolumeSlider.Value,
+            DeviceCaptureMode = DeviceMode.IsChecked == true,
+            CaptureDeviceId = preferredCaptureDeviceId,
+            LocalMonitorEnabled = LocalMonitorEnabled.IsChecked == true,
+            LocalOutputDeviceId = preferredLocalOutputId
+        };
+        if (next != settings) TrySaveSettings(next);
         shutdown.Cancel();
         streamStop?.Cancel();
         UpdateControls();

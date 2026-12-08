@@ -36,7 +36,7 @@ internal static class Program
         const string dummy = "non-secret-ui-smoke-test-token";
         try
         {
-            store.Save(new AppSettings { DarkTheme = true, ProtectedBotToken = SettingsStore.ProtectToken(dummy), VolumePercent = 24 });
+            store.Save(new AppSettings { DarkTheme = true, ProtectedBotToken = SettingsStore.ProtectToken(dummy), VolumePercent = 24, LocalVolumePercent = 17 });
             var app = new App();
             app.InitializeComponent();
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -80,6 +80,24 @@ internal static class Program
             Check(password.Password == dummy, "saved token loaded into password field");
             Check(slider.Value == 24 && Find<TextBlock>(window, "VolumeText").Text == "24%",
                 "saved volume loaded into slider and label");
+            var localSlider = Find<Slider>(window, "LocalVolumeSlider");
+            Check(localSlider.Value == 17 && Find<TextBlock>(window, "LocalVolumeText").Text == "17%",
+                "local monitoring gain loaded separately");
+            Check(window.ApplyStreamVolumeCommand(new(ChatPlaybackAction.Volume, Level: 35)).Contains("35%") &&
+                slider.Value == 35 && localSlider.Value == 17, "Discord volume updates only streaming slider");
+            Check(window.ApplyStreamVolumeCommand(new(ChatPlaybackAction.Volume)).Contains("35%") && slider.Value == 35,
+                "Discord volume query does not change gain");
+            Check(window.ApplyStreamVolumeCommand(new(ChatPlaybackAction.VolumeUp)).Contains("45%") &&
+                window.ApplyStreamVolumeCommand(new(ChatPlaybackAction.VolumeDown)).Contains("35%") &&
+                localSlider.Value == 17, "Discord volume adjustments independent of local gain");
+            slider.Value = 24;
+            var cable = new AudioSource("Cable", "cable");
+            var speakers = new AudioSource("Headphones", "headphones");
+            Check(LocalAudioMonitor.IsValid(cable, speakers) &&
+                !LocalAudioMonitor.IsValid(cable, cable) &&
+                !LocalAudioMonitor.IsValid(cable, new AudioSource("Same", "CABLE")) &&
+                !LocalAudioMonitor.IsValid(new AudioSource("Window", null), speakers) &&
+                !LocalAudioMonitor.IsValid(cable, null), "local monitor rejects invalid or same endpoint");
             CheckSourceSelection();
             Check(ColorOf(window.Background) == Color.FromRgb(0x10, 0x17, 0x22), "saved dark theme loaded");
             Check(!Find<Button>(window, "StartButton").IsEnabled, "start disabled offline");
@@ -126,12 +144,16 @@ internal static class Program
             Check(!store.Load().DarkTheme && ColorOf(window.Background) == Color.FromRgb(0xF3, 0xF5, 0xF9),
                 "light theme applied and saved");
             Check(ColorOf(password.Foreground) == Color.FromRgb(0x18, 0x23, 0x38), "password text updates to light palette");
+            Check(ColorOf(Find<CheckBox>(window, "DiscordCommandsEnabled").Foreground) == Color.FromRgb(0x18, 0x23, 0x38),
+                "checkbox follows light theme");
             Check(SettingsStore.ReadToken(store.Load()) == dummy, "theme switch preserves saved credential");
 
             toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             ApplyLayout(window);
             Check(store.Load().DarkTheme && ColorOf(password.Foreground) == Color.FromRgb(0xE8, 0xED, 0xF6),
                 "dark theme reapplied to controls");
+            Check(ColorOf(Find<CheckBox>(window, "LocalMonitorEnabled").Foreground) == Color.FromRgb(0xE8, 0xED, 0xF6),
+                "monitor checkbox follows dark theme");
             var tabs = Find<TabControl>(window, "MainTabs");
             Check(tabs.Items.Count == 2 && ((TabItem)tabs.Items[0]).Header.Equals("Audio relay")
                 && ((TabItem)tabs.Items[1]).Header.Equals("Spotify"), "one window with exactly two tabs");
@@ -269,12 +291,21 @@ internal static class Program
     private static void CheckDiscordCommands()
     {
         var builders = DiscordPlaybackCommands.BuildCommands();
-        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "stop", "pause", "resume", "next", "prev" }),
-            "all six Discord slash commands");
+        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "stop", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
+            "all nine Discord slash commands");
         Check(builders[0].Options.Count == 1 && builders[0].Options[0].Name == "song" &&
             builders[0].Options[0].IsRequired == true && builders[0].Options[0].MaxLength == 500,
             "required song argument");
         foreach (var builder in builders) _ = builder.Build();
+        Check(DiscordPlaybackCommands.TryParse("volume", null, 0, out var mute) && mute!.Level == 0 &&
+            DiscordPlaybackCommands.TryParse("volume", null, 100, out var full) && full!.Level == 100 &&
+            DiscordPlaybackCommands.TryParse("volume", null, out var query) && query!.Level is null &&
+            !DiscordPlaybackCommands.TryParse("volume", null, -1, out _) &&
+            !DiscordPlaybackCommands.TryParse("volume", null, 101, out _),
+            "volume command validates range and supports query");
+        Check(DiscordPlaybackCommands.ResolveVolume(new(ChatPlaybackAction.VolumeUp), 95) == 100 &&
+            DiscordPlaybackCommands.ResolveVolume(new(ChatPlaybackAction.VolumeDown), 5) == 0,
+            "relative volume commands clamp to valid limits");
         Check(DiscordPlaybackCommands.TryParse("play", "  Artist - Track  ", out var play) &&
             play == new ChatPlaybackRequest(ChatPlaybackAction.Play, "Artist - Track"), "parse song request");
         Check(!DiscordPlaybackCommands.TryParse("play", "   ", out _) &&
