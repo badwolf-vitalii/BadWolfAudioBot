@@ -5,6 +5,8 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
 
 namespace BadWolfAudioBot.Spotify;
 
@@ -21,6 +23,10 @@ public partial class SpotifyPanel : UserControl
     private bool busy, closing, initialized;
     private Task operation = Task.CompletedTask;
     private Task? closeTask;
+    private Task? browserInitialization;
+    internal static string BrowserProfilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "BadWolfAudioBot", "BrowserProfile");
 
     public SpotifyPanel() : this(new SettingsStore()) { }
 
@@ -28,6 +34,12 @@ public partial class SpotifyPanel : UserControl
     {
         this.store = store;
         InitializeComponent();
+        // Keep browser cookies, storage and sign-in across application restarts.
+        // No Source is assigned until initialization on a real, loaded window.
+        SpotifyBrowser.CreationProperties = new CoreWebView2CreationProperties
+        {
+            UserDataFolder = BrowserProfilePath
+        };
         try { settings = store.Load(); }
         catch (Exception ex) when (IsSettingsError(ex))
         {
@@ -122,8 +134,10 @@ public partial class SpotifyPanel : UserControl
         // the Spotify session or issue another refresh merely on a tab switch.
         if (closing || initialized) return;
         initialized = true;
+        Task browser = EnsureBrowserAsync();
         if (api?.HasSession == true)
             await RunAsync(RefreshCoreAsync);
+        await browser;
         if (!closing && IsVisible && SearchBox.IsEnabled) SearchBox.Focus();
     }
 
@@ -161,10 +175,63 @@ public partial class SpotifyPanel : UserControl
         UpdateControls();
     }
 
-    private void OpenSpotify_Click(object sender, RoutedEventArgs e)
+    private Task EnsureBrowserAsync()
     {
-        try { SpotifyOAuth.OpenBrowser("https://open.spotify.com/"); }
-        catch { StatusText.Text = "Could not open the default browser."; }
+        if (closing || SpotifyBrowser.CoreWebView2 is not null) return Task.CompletedTask;
+        if (browserInitialization is { IsCompleted: false }) return browserInitialization;
+        return browserInitialization = InitializeBrowserAsync();
+    }
+
+    private async Task InitializeBrowserAsync()
+    {
+        BrowserStatus.Text = "Loading Spotify Web…";
+        try
+        {
+            await SpotifyBrowser.EnsureCoreWebView2Async();
+            if (closing) return;
+            var browser = SpotifyBrowser.CoreWebView2;
+            browser.Settings.AreHostObjectsAllowed = false;
+            browser.Settings.IsWebMessageEnabled = false;
+            browser.NavigationCompleted += (_, e) =>
+            {
+                if (closing) return;
+                BrowserStatus.Text = e.IsSuccess
+                    ? "Web player loaded — sign in if prompted."
+                    : $"Web player navigation failed: {e.WebErrorStatus}. Use Reload.";
+            };
+            browser.IsDocumentPlayingAudioChanged += (_, _) =>
+            {
+                if (!closing) BrowserStatus.Text = browser.IsDocumentPlayingAudio
+                    ? "Web player: audio playing" : "Web player: no audio playing";
+            };
+            browser.ProcessFailed += (_, _) =>
+            {
+                if (!closing) BrowserStatus.Text = "Browser process failed. Reload or restart the app.";
+            };
+            browser.Navigate("https://open.spotify.com/");
+        }
+        catch (WebView2RuntimeNotFoundException)
+        {
+            if (!closing) BrowserStatus.Text = "Microsoft Edge WebView2 Runtime is missing. Install it and restart.";
+        }
+        catch (Exception ex)
+        {
+            if (!closing)
+                BrowserStatus.Text = $"Cannot initialize Web Player ({ex.GetType().Name}). Retry with Reload.";
+        }
+    }
+
+    private async void OpenSpotify_Click(object sender, RoutedEventArgs e)
+    {
+        await EnsureBrowserAsync();
+        if (!closing) SpotifyBrowser.CoreWebView2?.Navigate("https://open.spotify.com/");
+    }
+
+    private async void ReloadBrowser_Click(object sender, RoutedEventArgs e)
+    {
+        if (closing) return;
+        if (SpotifyBrowser.CoreWebView2 is null) await EnsureBrowserAsync();
+        else SpotifyBrowser.CoreWebView2.Reload();
     }
 
     private async void Refresh_Click(object sender, RoutedEventArgs e) => await RunAsync(RefreshCoreAsync);
@@ -183,7 +250,7 @@ public partial class SpotifyPanel : UserControl
         TrackText.Text = playback.Track?.Label ?? "No track information";
         TrackStatus.Text = playback.Track is null ? "No current music track." : playback.Playing ? "Now playing" : "Paused";
         StatusText.Text = devices.Count == 0
-            ? "No controllable Spotify device. Open Spotify Web or the desktop player, then refresh."
+            ? "No controllable Spotify device. Sign in to the embedded player and start a track, then refresh."
             : DeviceBox.SelectedItem is null ? "Select the Spotify device you want to control." : "Ready. Search for a track or use the playback controls.";
     }
 
@@ -243,6 +310,8 @@ public partial class SpotifyPanel : UserControl
         try { await operation; }
         finally
         {
+            // Do not wait on browser creation if the window closes before its HWND is ready.
+            SpotifyBrowser.Dispose();
             http.Dispose();
             shutdown.Dispose();
         }

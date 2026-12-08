@@ -63,6 +63,11 @@ internal static class Program
             ApplyLayout(window);
             var spotifyId = (TextBox)spotify.FindName("ClientIdBox");
             var query = (TextBox)spotify.FindName("SearchBox");
+            var browser = spotify.FindName("SpotifyBrowser") as Microsoft.Web.WebView2.Wpf.WebView2
+                ?? throw new Exception("Missing embedded Spotify WebView2");
+            Check(browser.CreationProperties.UserDataFolder ==
+                BadWolfAudioBot.Spotify.SpotifyPanel.BrowserProfilePath, "persistent embedded browser profile");
+            Check(browser.Source is null, "browser initializes lazily on a loaded window");
             Check(spotifyId.Text == clientId, "existing Spotify settings loaded inside main window");
             Check(ColorOf(spotifyId.Foreground) == Color.FromRgb(0xE8, 0xED, 0xF6), "Spotify uses main dark palette, not its old theme");
             query.Text = "test query";
@@ -77,7 +82,7 @@ internal static class Program
             Check(password.Password == dummy && slider.Value == 42, "audio tab state retained");
             tabs.SelectedIndex = 1;
             ApplyLayout(window);
-            Check(ReferenceEquals(host.Content, spotify) && query.Text == "test query", "Spotify panel and query retained across tabs");
+            Check(ReferenceEquals(host.Content, spotify) && query.Text == "test query" && ReferenceEquals(browser, spotify.FindName("SpotifyBrowser")), "Spotify panel, browser and query retained across tabs");
             tabs.SelectedIndex = 0;
             ApplyLayout(window);
             spotify.CloseAsync().GetAwaiter().GetResult();

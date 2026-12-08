@@ -47,7 +47,7 @@ internal sealed record AudioSource(string Label, string? DeviceId, int ProcessId
             var title = new StringBuilder(length + 1);
             if (GetWindowText(hwnd, title, title.Capacity) == 0) return true;
             GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pid == 0 || pid == (uint)Environment.ProcessId) return true;
+            if (pid == 0) return true;
             try
             {
                 using var process = Process.GetProcessById((int)pid);
