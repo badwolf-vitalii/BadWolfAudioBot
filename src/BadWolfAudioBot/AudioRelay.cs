@@ -27,8 +27,10 @@ internal sealed class AudioRelay
         }
         Task? capture = null;
         IAudioClient? voice = null;
+        var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task OnDisconnected(Exception ex)
         {
+            disconnected.TrySetResult();
             if (!ct.IsCancellationRequested)
                 Fail(ex ?? new InvalidOperationException("Discord voice disconnected."));
             return Task.CompletedTask;
@@ -36,6 +38,7 @@ internal sealed class AudioRelay
         try
         {
             ct.ThrowIfCancellationRequested();
+            DiagnosticLog.Write("Voice", $"Connecting to voice channel {channel.Id}.");
             voice = await channel.ConnectAsync(selfDeaf: true);
             voice.Disconnected += OnDisconnected;
             ct.ThrowIfCancellationRequested();
@@ -58,7 +61,13 @@ internal sealed class AudioRelay
             ct.ThrowIfCancellationRequested();
             int bitrate = Math.Min(96000, channel.Bitrate);
             var activeVoice = voice;
-            using var output = activeVoice.CreatePCMStream(AudioApplication.Music, bitrate: bitrate, bufferMillis: 100);
+            // The capture FIFO and 20 ms timer already supply buffering and pacing.
+            // Avoid Discord.Net's independent BufferedWriteStream worker, which can
+            // still be sending after it is disposed.
+            using var output = activeVoice.CreateDirectPCMStream(AudioApplication.Music, bitrate: bitrate);
+            await activeVoice.SetSpeakingAsync(true);
+            ct.ThrowIfCancellationRequested();
+            DiagnosticLog.Write("Voice", "Direct PCM stream started.");
             connected();
             await Task.Run(async () =>
             {
@@ -72,6 +81,7 @@ internal sealed class AudioRelay
                         throw new InvalidOperationException("Selected window has closed; select it again to resume.");
                     if (activeVoice.ConnectionState != ConnectionState.Connected)
                         throw new InvalidOperationException("Discord voice disconnected.");
+                    ct.ThrowIfCancellationRequested();
                     buffer.Read(frame, PcmBuffer.FrameBytes * 8);
                     Volatile.Write(ref peak, PcmBuffer.ApplyVolume(frame, Volatile.Read(ref volume)));
                     await output.WriteAsync(frame, 0, frame.Length, ct);
@@ -79,6 +89,7 @@ internal sealed class AudioRelay
             }, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) { DiagnosticLog.Write("Voice", ex.ToString()); throw; }
         finally
         {
             session.Cancel();
@@ -86,10 +97,26 @@ internal sealed class AudioRelay
             if (capture is not null) await capture;
             if (voice is not null)
             {
-                voice.Disconnected -= OnDisconnected;
-                try { await voice.StopAsync(); }
-                catch (Exception ex) { Interlocked.CompareExchange(ref failure, ex, null); }
-                finally { voice.Dispose(); }
+                try
+                {
+                    // The awaited direct send loop has ended and its stream is disposed.
+                    // SocketGuild owns the audio client and disposes it on Disconnected.
+                    // StopAsync only requests cancellation; do not dispose it ourselves.
+                    if (ReferenceEquals(channel.Guild.AudioClient, voice))
+                    {
+                        bool wait = voice.ConnectionState != ConnectionState.Disconnected;
+                        await voice.StopAsync();
+                        if (wait)
+                            await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticLog.Write("Voice cleanup", ex.ToString());
+                    Interlocked.CompareExchange(ref failure, ex, null);
+                }
+                finally { voice.Disconnected -= OnDisconnected; }
+                DiagnosticLog.Write("Voice", "Streaming session ended.");
             }
         }
         if (failure is not null) throw new InvalidOperationException(failure.Message, failure);

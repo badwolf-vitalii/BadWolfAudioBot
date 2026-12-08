@@ -28,6 +28,8 @@ var peak = PcmBuffer.ApplyVolume(output, 0.5);
 Check(BinaryPrimitives.ReadInt16LittleEndian(output) == -16384 && peak == 0.5, "half volume and peak");
 Check(PcmBuffer.ApplyVolume(output, 0) == 0 && output.All(b => b == 0), "mute");
 
+await GuardedUdpSocketTests.RunAsync();
+
 if (args.Length != 0)
 {
     if (args.Length != 2 || args[0] != "--voice-native-dir")

@@ -32,9 +32,13 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 5. Select the server, channel and audio source, then press Start streaming.
 6. Press Stop streaming before switching sources. Closing the app stops capture and attempts to disconnect.
 
+## Troubleshooting
+
+If a voice connection fails or disconnects, check the local diagnostic log at `%LOCALAPPDATA%/BadWolfAudioBot/Logs/voice.log` (with one rotated backup). It records connection and voice errors, not audio or the bot token. Review it before sharing because it may contain channel/server IDs and network addresses.
+
 ## Tests
 
-Run the portable PCM buffer smoke tests:
+Run the portable PCM buffer and UDP lifecycle smoke tests (uses localhost only, no Discord credentials):
 
     dotnet run --project src/tests/BadWolfAudioBot.AudioTests -c Release
 
@@ -43,7 +47,7 @@ On Windows x64, also verify that all three native libraries actually load and ex
     dotnet build src/BadWolfAudioBot.sln -c Release
     dotnet run --project src/tests/BadWolfAudioBot.AudioTests -c Release -- --voice-native-dir src/BadWolfAudioBot/bin/Release/net8.0-windows/win-x64
 
-Manual Windows smoke tests: verify application isolation, device audio, silence, volume, stopping, closing a source window, disconnecting the bot, unplugging a device and sustained audio playback.
+The outgoing PCM stream is paced by the app; the UDP transport drains in-flight sends before shutdown. Manual Windows smoke tests: verify application isolation, device audio, silence, volume, stopping, closing a source window, disconnecting the bot, unplugging a device and sustained audio playback.
 
 The initial source prototype requires Windows end-to-end testing with a real bot. Compilation alone does not establish voice interoperability.
 

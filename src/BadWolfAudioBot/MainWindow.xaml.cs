@@ -80,9 +80,21 @@ public partial class MainWindow : Window
             var socket = new DiscordSocketClient(new DiscordSocketConfig
             {
                 GatewayIntents = GatewayIntents.Guilds | GatewayIntents.GuildVoiceStates,
-                ConnectionTimeout = 30000
+                ConnectionTimeout = 30000,
+                LogLevel = LogSeverity.Debug,
+                UdpSocketProvider = () => new GuardedUdpSocket()
             });
             client = socket;
+            socket.Log += entry =>
+            {
+                if (entry.Source.StartsWith("Audio", StringComparison.OrdinalIgnoreCase) ||
+                    entry.Source.StartsWith("Dave", StringComparison.OrdinalIgnoreCase) ||
+                    entry.Severity <= LogSeverity.Warning)
+                {
+                    DiagnosticLog.Write(entry.Source, $"{entry.Severity}: {entry.Message}\n{entry.Exception}", token);
+                }
+                return Task.CompletedTask;
+            };
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             socket.Ready += () =>
             {
@@ -243,7 +255,8 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"Streaming failed: {ex.Message}";
+            DiagnosticLog.Write("Streaming", ex.ToString());
+            StatusText.Text = $"Streaming failed: {ex.Message}\nLog: {DiagnosticLog.FilePath}";
         }
         finally
         {
