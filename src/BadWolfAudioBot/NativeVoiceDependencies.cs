@@ -14,7 +14,7 @@ internal static class NativeVoiceDependencies
             "opus_decoder_create", "opus_decoder_destroy", "opus_decode", "opus_decoder_ctl");
         ValidateLibrary(directory, "libsodium.dll", "crypto_aead_xchacha20poly1305_ietf_encrypt", "crypto_aead_xchacha20poly1305_ietf_decrypt");
         ValidateLibrary(directory, "libdave.dll", "daveMaxSupportedProtocolVersion", "daveSessionCreate", "daveSessionDestroy",
-            "daveSessionInit", "daveEncryptorCreate", "daveEncryptorEncrypt", "daveDecryptorCreate", "daveDecryptorDecrypt");
+            "daveSessionInit", "daveSessionProcessProposals", "daveSessionProcessWelcome", "daveEncryptorCreate", "daveEncryptorEncrypt", "daveDecryptorCreate", "daveDecryptorDecrypt");
     }
 
     private static void ValidateLibrary(string directory, string name, params string[] exports)
@@ -26,6 +26,12 @@ internal static class NativeVoiceDependencies
         try
         {
             handle = NativeLibrary.Load(path);
+            // libdave 1.3 changes existing function signatures without renaming them.
+            // Merely finding the old exports is insufficient to validate the ABI.
+            if (name == "libdave.dll" &&
+                (NativeLibrary.TryGetExport(handle, "daveSessionAddRecognizedUser", out _) ||
+                 NativeLibrary.TryGetExport(handle, "daveSessionRemoveRecognizedUser", out _)))
+                throw new InvalidOperationException("Incompatible libdave.dll (1.3 ABI). BadWolfAudioBot requires libdave 1.2.2 with the current Discord.Net.Dave package. Rebuild the solution.");
             foreach (string export in exports)
                 _ = NativeLibrary.GetExport(handle, export);
         }

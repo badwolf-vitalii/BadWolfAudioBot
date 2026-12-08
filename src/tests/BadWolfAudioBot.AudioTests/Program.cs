@@ -32,8 +32,22 @@ await GuardedUdpSocketTests.RunAsync();
 
 if (args.Length != 0)
 {
-    if (args.Length != 2 || args[0] != "--voice-native-dir")
-        throw new ArgumentException("Usage: --voice-native-dir <Windows x64 app output directory>");
-    NativeVoiceDependencies.Validate(args[1]);
-    Console.WriteLine("PASS: Windows x64 Opus, libsodium and libdave load and expose the required voice APIs");
+    if (args.Length != 2)
+        throw new ArgumentException("Usage: --voice-native-dir or --reject-dave-dir <Windows x64 DLL directory>");
+    if (args[0] == "--voice-native-dir")
+    {
+        NativeVoiceDependencies.Validate(args[1]);
+        Console.WriteLine("PASS: Windows x64 Opus, libsodium and ABI-compatible libdave");
+    }
+    else if (args[0] == "--reject-dave-dir")
+    {
+        bool rejected = false;
+        try { NativeVoiceDependencies.Validate(args[1]); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("Incompatible libdave.dll (1.3 ABI)"))
+        {
+            rejected = true;
+        }
+        Check(rejected, "incompatible libdave 1.3 ABI rejected before voice connection");
+    }
+    else throw new ArgumentException("Unknown test option.");
 }
