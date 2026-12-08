@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../BadWolfAudioBot/PcmBuffer.cs" Link="PcmBuffer.cs" />
+    <Compile Include="../../BadWolfAudioBot/NativeVoiceDependencies.cs" Link="NativeVoiceDependencies.cs" />
   </ItemGroup>
 </Project>

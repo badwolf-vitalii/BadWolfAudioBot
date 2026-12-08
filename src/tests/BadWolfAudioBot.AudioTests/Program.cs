@@ -27,3 +27,11 @@ output.AsSpan(4).Clear();
 var peak = PcmBuffer.ApplyVolume(output, 0.5);
 Check(BinaryPrimitives.ReadInt16LittleEndian(output) == -16384 && peak == 0.5, "half volume and peak");
 Check(PcmBuffer.ApplyVolume(output, 0) == 0 && output.All(b => b == 0), "mute");
+
+if (args.Length != 0)
+{
+    if (args.Length != 2 || args[0] != "--voice-native-dir")
+        throw new ArgumentException("Usage: --voice-native-dir <Windows x64 app output directory>");
+    NativeVoiceDependencies.Validate(args[1]);
+    Console.WriteLine("PASS: Windows x64 Opus, libsodium and libdave load and expose the required voice APIs");
+}

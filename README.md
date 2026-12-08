@@ -15,7 +15,7 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 - Windows 11 x64 recommended; device mode can work on Windows 10, while process loopback requires Windows build 20348 or later.
 - .NET 8 SDK / Visual Studio 2022 (17.8 or later, using an SDK supported by the installed Visual Studio version) with .NET desktop development.
 - Discord.Net 3.20.2 and NAudio.Wasapi 2.2.1. Application capture uses the Windows ActivateAudioInterfaceAsync API directly.
-- Compatible Windows x64 native Discord.Net voice dependencies (Opus, sodium and libdave, where not included in the NuGet packages). Obtain matching binaries from trusted upstream releases and place them in src/BadWolfAudioBot/native before building. Native DLLs are not bundled. See [Discord.Net releases](https://github.com/discord-net/Discord.Net/releases), [voice guide](https://docs.discordnet.dev/guides/voice/sending-voice) and [libdave](https://github.com/discord/libdave/releases).
+- Windows x64 voice libraries are provisioned automatically: [OpusSharp.Natives 1.6.1.4](https://www.nuget.org/packages/OpusSharp.Natives/1.6.1.4), [libsodium 1.0.22](https://www.nuget.org/packages/libsodium/1.0.22) and [Discord libdave 1.3.0](https://github.com/discord/libdave/releases/tag/v1.3.0/cpp). The build downloads the pinned libdave archive into `obj/` and verifies its SHA-256 digest. The DLLs are copied to the build and publish directories; no manual copying is needed. Internet access is required for the initial restore/build. If Windows cannot load a native dependency, install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vc14/vc_redist.x64.exe) and rebuild.
 
 ## Setup
 
@@ -25,6 +25,8 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 
        dotnet build src/BadWolfAudioBot.sln -c Release
        dotnet run --project src/BadWolfAudioBot
+
+   The executable and native DLLs are in `src/BadWolfAudioBot/bin/Release/net8.0-windows/win-x64/` for Release builds.
 
 4. Enter the bot token (or set DISCORD_BOT_TOKEN locally) and press Connect bot. Never commit or share the token. The app does not persist it.
 5. Select the server, channel and audio source, then press Start streaming.
@@ -36,9 +38,14 @@ Run the portable PCM buffer smoke tests:
 
     dotnet run --project src/tests/BadWolfAudioBot.AudioTests -c Release
 
+On Windows x64, also verify that all three native libraries actually load and export the required functions:
+
+    dotnet build src/BadWolfAudioBot.sln -c Release
+    dotnet run --project src/tests/BadWolfAudioBot.AudioTests -c Release -- --voice-native-dir src/BadWolfAudioBot/bin/Release/net8.0-windows/win-x64
+
 Manual Windows smoke tests: verify application isolation, device audio, silence, volume, stopping, closing a source window, disconnecting the bot, unplugging a device and sustained audio playback.
 
-The initial source prototype requires Windows end-to-end testing with a real bot and compatible native voice libraries. Compilation alone does not establish voice interoperability.
+The initial source prototype requires Windows end-to-end testing with a real bot. Compilation alone does not establish voice interoperability.
 
 ## References
 

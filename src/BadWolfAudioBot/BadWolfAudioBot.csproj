@@ -5,6 +5,8 @@
     <UseWPF>true</UseWPF>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <Version>0.2.0</Version>
@@ -12,6 +14,8 @@
   <ItemGroup>
     <PackageReference Include="Discord.Net" Version="3.20.2" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
-    <None Update="native\*.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" TargetPath="%(Filename)%(Extension)" />
+    <PackageReference Include="OpusSharp.Natives" Version="1.6.1.4" />
+    <PackageReference Include="libsodium" Version="1.0.22" />
   </ItemGroup>
+  <Import Project="VoiceNative.targets" />
 </Project>
