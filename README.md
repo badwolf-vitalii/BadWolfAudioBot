@@ -35,7 +35,7 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 
 ## Troubleshooting
 
-If restore reports `NU1100` for `Microsoft.Web.WebView2`, reload the solution after pulling the updated `src/NuGet.Config`. The repository explicitly enables both required feeds and maps WebView2 to NuGet.org, not Discord.Net. From the repository root, an explicit restore using only the repository configuration is available:
+If restore reports `NU1100` for `Microsoft.Web.WebView2`, reload the solution after pulling the updated `src/NuGet.Config`. The repository clears inherited disabled-source entries and maps WebView2 to NuGet.org, not Discord.Net. From the repository root, an explicit restore using only the repository configuration is available:
 
     dotnet restore src/BadWolfAudioBot.sln --configfile src/NuGet.Config --force --no-cache
 
