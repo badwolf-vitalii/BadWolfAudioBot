@@ -29,6 +29,7 @@ Check(BinaryPrimitives.ReadInt16LittleEndian(output) == -16384 && peak == 0.5, "
 Check(PcmBuffer.ApplyVolume(output, 0) == 0 && output.All(b => b == 0), "mute");
 
 await GuardedUdpSocketTests.RunAsync();
+SettingsStoreTests.Run();
 
 if (args.Length != 0)
 {

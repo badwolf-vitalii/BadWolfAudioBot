@@ -1,4 +1,9 @@
 using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Windows.Interop;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -9,6 +14,9 @@ namespace BadWolfAudioBot;
 
 public partial class MainWindow : Window
 {
+    private readonly SettingsStore settingsStore;
+    private AppSettings settings = new();
+    private bool darkTheme;
     private DiscordSocketClient? client;
     private CancellationTokenSource? streamStop;
     private AudioRelay? relay;
@@ -18,11 +26,16 @@ public partial class MainWindow : Window
     private bool busy, streaming, closing, allowClose;
     private ulong? activeChannelId;
 
-    public MainWindow()
+    public MainWindow() : this(new SettingsStore()) { }
+
+    internal MainWindow(SettingsStore settingsStore)
     {
+        this.settingsStore = settingsStore;
         InitializeComponent();
         VersionText.Text = "v" + typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
         meter.Tick += (_, _) => LevelBar.Value = relay?.Peak ?? 0;
+        LoadPreferences();
+        UpdateControls();
     }
 
     private void Window_Loaded(object sender, RoutedEventArgs e)
@@ -32,10 +45,147 @@ public partial class MainWindow : Window
             WindowMode.IsEnabled = false;
             DeviceMode.IsChecked = true;
         }
-        TokenBox.Password = Environment.GetEnvironmentVariable("DISCORD_BOT_TOKEN") ?? "";
         RefreshSources();
         UpdateControls();
         meter.Start();
+    }
+
+    private void LoadPreferences()
+    {
+        try { settings = settingsStore.Load(); }
+        catch (Exception ex) when (IsSettingsError(ex))
+        {
+            DiagnosticLog.Write("Settings", $"Could not load preferences: {ex.GetType().Name}");
+            StatusText.Text = "Could not load saved preferences.";
+        }
+        ApplyTheme(settings.DarkTheme);
+        try
+        {
+            // Explicit environment configuration takes priority over a saved token.
+            TokenBox.Password = Environment.GetEnvironmentVariable("DISCORD_BOT_TOKEN") ??
+                SettingsStore.ReadToken(settings) ?? "";
+            UpdateTokenHint();
+        }
+        catch (Exception ex) when (IsSettingsError(ex))
+        {
+            DiagnosticLog.Write("Settings", $"Could not decrypt saved token: {ex.GetType().Name}");
+            TokenHint.Text = "Saved token cannot be decrypted. Enter it again.";
+        }
+    }
+
+    private static bool IsSettingsError(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or JsonException or CryptographicException or FormatException;
+
+    private bool TrySaveSettings(AppSettings next)
+    {
+        try
+        {
+            settingsStore.Save(next);
+            settings = next;
+            return true;
+        }
+        catch (Exception ex) when (IsSettingsError(ex))
+        {
+            DiagnosticLog.Write("Settings", $"Could not save preferences: {ex.GetType().Name}");
+            return false;
+        }
+    }
+
+    private void UpdateTokenHint()
+    {
+        TokenHint.Text = string.IsNullOrEmpty(settings.ProtectedBotToken)
+            ? "Saved securely after the first successful connection."
+            : "Token stored encrypted for this Windows account.";
+    }
+
+    private bool RememberToken(string token)
+    {
+        try
+        {
+            // Reuse the existing protected value if the successful token is unchanged.
+            string? existing = null;
+            try { existing = SettingsStore.ReadToken(settings); }
+            catch (Exception ex) when (IsSettingsError(ex)) { }
+            var next = settings with
+            {
+                DarkTheme = darkTheme,
+                ProtectedBotToken = string.Equals(existing, token, StringComparison.Ordinal)
+                    ? settings.ProtectedBotToken : SettingsStore.ProtectToken(token)
+            };
+            bool saved = TrySaveSettings(next);
+            if (saved) UpdateTokenHint();
+            return saved;
+        }
+        catch (Exception ex) when (IsSettingsError(ex))
+        {
+            DiagnosticLog.Write("Settings", $"Could not protect token: {ex.GetType().Name}");
+            return false;
+        }
+    }
+
+    private void ForgetToken_Click(object sender, RoutedEventArgs e)
+    {
+        if (busy || client is not null || streamStop is not null || closing) return;
+        if (!TrySaveSettings(settings with { DarkTheme = darkTheme, ProtectedBotToken = null }))
+        {
+            StatusText.Text = "Could not remove the saved token.";
+            return;
+        }
+        TokenBox.Clear();
+        UpdateTokenHint();
+        StatusText.Text = "Saved bot token removed.";
+    }
+
+    private void ToggleTheme_Click(object sender, RoutedEventArgs e)
+    {
+        ApplyTheme(!darkTheme);
+        if (!TrySaveSettings(settings with { DarkTheme = darkTheme }))
+            StatusText.Text = "Theme changed, but the preference could not be saved.";
+    }
+
+    private void ApplyTheme(bool dark)
+    {
+        darkTheme = dark;
+        ThemeManager.Apply(dark);
+        ThemeToggle.Content = dark ? "☀ Light" : "☾ Dark";
+        UpdateTitleBar();
+    }
+
+    private void Window_SourceInitialized(object? sender, EventArgs e) => UpdateTitleBar();
+
+    private void UpdateTitleBar()
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763)) return;
+        nint hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == 0) return;
+        int enabled = darkTheme ? 1 : 0;
+        if (DwmSetWindowAttribute(hwnd, 20, ref enabled, sizeof(int)) != 0)
+            _ = DwmSetWindowAttribute(hwnd, 19, ref enabled, sizeof(int));
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
+
+    private void UpdateConnectionBadge()
+    {
+        bool online = client?.ConnectionState == ConnectionState.Connected;
+        string label, foreground, background;
+        if (streamStop?.IsCancellationRequested == true || closing)
+            (label, foreground, background) = ("STOPPING", "WarningBrush", "ReviewBadgeBrush");
+        else if (streaming && online)
+            (label, foreground, background) = ("LIVE", "SuccessBrush", "AddedBadgeBrush");
+        else if (streamStop is not null || busy)
+            (label, foreground, background) = ("WORKING", "WarningBrush", "ReviewBadgeBrush");
+        else if (online)
+            (label, foreground, background) = ("CONNECTED", "SuccessBrush", "AddedBadgeBrush");
+        else if (client is not null)
+            (label, foreground, background) = ("RECONNECTING", "WarningBrush", "ReviewBadgeBrush");
+        else
+            (label, foreground, background) = ("OFFLINE", "MutedBrush", "NeutralBadgeBrush");
+        ConnectionStateText.Text = label;
+        ConnectionStateText.SetResourceReference(TextBlock.ForegroundProperty, foreground);
+        ConnectionDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, foreground);
+        ConnectionBadge.SetResourceReference(Border.BackgroundProperty, background);
     }
 
     private void UpdateControls()
@@ -44,12 +194,13 @@ public partial class MainWindow : Window
         bool idle = !busy && streamStop is null && !closing;
         LoginButton.IsEnabled = idle;
         LoginButton.Content = connected ? "Disconnect bot" : "Connect bot";
-        TokenBox.IsEnabled = idle && !connected;
+        TokenBox.IsEnabled = ForgetTokenButton.IsEnabled = idle && !connected;
         ServerBox.IsEnabled = ChannelBox.IsEnabled = RefreshChannelsButton.IsEnabled = idle && connected;
         DeviceMode.IsEnabled = SourceBox.IsEnabled = RefreshSourcesButton.IsEnabled = idle;
         WindowMode.IsEnabled = idle && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348);
         StartButton.IsEnabled = idle && connected && client!.ConnectionState == ConnectionState.Connected;
         StopButton.IsEnabled = streamStop is { IsCancellationRequested: false } && !closing;
+        UpdateConnectionBadge();
     }
 
     private async void Login_Click(object sender, RoutedEventArgs e)
@@ -77,7 +228,6 @@ public partial class MainWindow : Window
             NativeVoiceDependencies.Validate(AppContext.BaseDirectory);
             DiagnosticLog.Write("Discord.Net", $"Native libdave SHA256: {Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.IO.File.ReadAllBytes(System.IO.Path.Combine(AppContext.BaseDirectory, "libdave.dll"))))}");
             DiagnosticLog.Write("Discord.Net", $"WebSocket: {typeof(DiscordSocketClient).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion}; DAVE: {typeof(Discord.LibDave.Dave).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion}");
-            TokenBox.Clear();
             StatusText.Text = "Connecting to Discord…";
             var socket = new DiscordSocketClient(new DiscordSocketConfig
             {
@@ -137,7 +287,9 @@ public partial class MainWindow : Window
             await socket.StartAsync();
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(35), shutdown.Token);
             RefreshServers();
-            StatusText.Text = $"Connected as {socket.CurrentUser.Username}. Select a voice channel.";
+            bool saved = RememberToken(token);
+            StatusText.Text = $"Connected as {socket.CurrentUser.Username}. Select a voice channel." +
+                (saved ? "" : " The bot token could not be saved.");
         }
         catch (Exception ex)
         {
@@ -251,6 +403,7 @@ public partial class MainWindow : Window
             await relay.RunAsync(source, channel, () =>
             {
                 streaming = true;
+                UpdateControls();
                 StatusText.Text = $"LIVE • #{channel.Name} • {source.Label}";
             }, stop.Token);
             StatusText.Text = "Streaming stopped.";

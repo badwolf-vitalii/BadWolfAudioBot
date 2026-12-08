@@ -6,7 +6,8 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 
 - Application / Window: capture the selected window's process and descendants, not an individual browser tab. Stops if the selected window closes.
 - Output device: capture an active playback endpoint, including headphones and speakers. All audio on it can be shared, including notifications and calls; avoid feedback.
-- Local WPF controls for bot connection, server, voice channel, audio source, start/stop, volume and audio level.
+- Modern WPF interface with light and dark themes, a connection/streaming indicator, and always-visible start/stop controls. Theme selection is remembered.
+- Bot token is remembered after a successful connection using Windows DPAPI (current-user scope), not plaintext. Use **Forget token** while disconnected to remove the locally saved credential.
 - 48 kHz stereo PCM with bounded buffering, silence on underrun and Opus transmission.
 - No microphone, recording, virtual audio cable, FFmpeg or Spotify integration. Only share audio you have permission to transmit.
 
@@ -28,7 +29,7 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 
    The executable and native DLLs are in `src/BadWolfAudioBot/bin/Release/net8.0-windows/win-x64/` for Release builds.
 
-4. Enter the bot token (or set DISCORD_BOT_TOKEN locally) and press Connect bot. Never commit or share the token. The app does not persist it.
+4. Enter the bot token and press **Connect bot**. The first successful connection stores it encrypted for your Windows account in `%LOCALAPPDATA%/BadWolfAudioBot/settings.json`. On subsequent launches the password field is populated automatically; press **Connect bot** when ready. An explicitly configured `DISCORD_BOT_TOKEN` environment variable takes precedence over the stored token. Never commit or share the token or settings file. **Forget token** removes the saved token but does not revoke it in Discord or change environment variables.
 5. Select the server, channel and audio source, then press Start streaming.
 6. Press Stop streaming before switching sources. Closing the app stops capture and attempts to disconnect.
 
@@ -40,9 +41,13 @@ If a voice connection fails or disconnects, check the local diagnostic log at `%
 
 ## Tests
 
-Run the portable PCM buffer and UDP lifecycle smoke tests (uses localhost only, no Discord credentials):
+Run the PCM buffer, UDP lifecycle and settings smoke tests (uses localhost only, no Discord credentials; DPAPI tests run on Windows):
 
     dotnet run --project src/tests/BadWolfAudioBot.AudioTests -c Release
+
+On Windows x64, run the WPF theme and credential UI smoke tests:
+
+    dotnet run --project src/tests/BadWolfAudioBot.UiTests -c Release
 
 On Windows x64, also verify that all three native libraries actually load and export the required functions:
 

@@ -1,0 +1,48 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace BadWolfAudioBot;
+
+internal static class SettingsStoreTests
+{
+    public static void Run()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "BadWolfAudioBot.Tests", Guid.NewGuid().ToString("N"));
+        string path = Path.Combine(directory, "settings.json");
+        var store = new SettingsStore(path);
+        try
+        {
+            Check(!store.Load().DarkTheme && store.Load().ProtectedBotToken is null, "default settings");
+            store.Save(new AppSettings { DarkTheme = true });
+            Check(store.Load().DarkTheme, "dark theme persists");
+            if (OperatingSystem.IsWindows())
+            {
+                string token = "test-only-" + Guid.NewGuid().ToString("N");
+                var settings = store.Load() with { ProtectedBotToken = SettingsStore.ProtectToken(token) };
+                store.Save(settings);
+                Check(!File.ReadAllText(path).Contains(token, StringComparison.Ordinal), "token not stored as plaintext");
+                Check(SettingsStore.ReadToken(store.Load()) == token, "DPAPI token round-trip");
+                store.Save(store.Load() with { DarkTheme = false });
+                Check(!store.Load().DarkTheme && SettingsStore.ReadToken(store.Load()) == token, "theme switch preserves token");
+                bool rejected = false;
+                try { SettingsStore.ReadToken(new AppSettings { ProtectedBotToken = Convert.ToBase64String(new byte[64]) }); }
+                catch (CryptographicException) { rejected = true; }
+                Check(rejected, "invalid encrypted token rejected");
+                store.Save(store.Load() with { ProtectedBotToken = null });
+                Check(SettingsStore.ReadToken(store.Load()) is null, "forget token");
+            }
+            Check(Directory.GetFiles(directory).SequenceEqual(new[] { path }), "no temporary settings files left");
+            File.WriteAllText(path, "{invalid");
+            bool invalid = false;
+            try { store.Load(); } catch (JsonException) { invalid = true; }
+            Check(invalid, "malformed settings detected");
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    private static void Check(bool condition, string name)
+    {
+        if (!condition) throw new Exception($"FAIL: {name}");
+        Console.WriteLine($"PASS: {name}");
+    }
+}
