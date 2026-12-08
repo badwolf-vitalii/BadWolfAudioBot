@@ -42,6 +42,9 @@ internal static class Program
                 "diagnostic uses a separate browser profile");
             Check(diagnosticBrowser.Source is null && WebViewAudioDiagnosticWindow.LocalPage.Contains("440") &&
                 !WebViewAudioDiagnosticWindow.LocalPage.Contains("https://"), "diagnostic is local and initializes lazily");
+            var playTone = Find<Button>(diagnostic, "PlayToneButton");
+            Check(playTone.Content.Equals("Play test tone") && playTone.Visibility == Visibility.Visible &&
+                !playTone.IsEnabled, "native test button visible before browser initialization");
             diagnosticBrowser.Dispose();
 
             ApplyLayout(window);
@@ -107,7 +110,7 @@ internal static class Program
         }
     }
 
-    private static T Find<T>(MainWindow window, string name) where T : FrameworkElement =>
+    private static T Find<T>(Window window, string name) where T : FrameworkElement =>
         window.FindName(name) as T ?? throw new Exception($"Missing UI element: {name}");
 
     private static void ApplyLayout(MainWindow window)
