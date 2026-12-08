@@ -45,7 +45,9 @@ internal sealed class AudioRelay
             if (voice.ConnectionState != ConnectionState.Connected)
                 throw new InvalidOperationException("Discord voice is not connected.");
             if (!source.IsSameWindow())
-                throw new InvalidOperationException("Selected window has closed.");
+                throw new InvalidOperationException("Selected window or audio process has closed.");
+            if (!source.IsDevice)
+                DiagnosticLog.Write("Capture", $"Window PID={source.ProcessId}; audio process root PID={source.TargetProcessId}.");
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             capture = Task.Factory.StartNew(() =>
             {
@@ -78,7 +80,7 @@ internal sealed class AudioRelay
                 while (await timer.WaitForNextTickAsync(ct))
                 {
                     if (++ticks % 25 == 0 && !source.IsSameWindow())
-                        throw new InvalidOperationException("Selected window has closed; select it again to resume.");
+                        throw new InvalidOperationException("Selected window or audio process has closed; select it again to resume.");
                     if (activeVoice.ConnectionState != ConnectionState.Connected)
                         throw new InvalidOperationException("Discord voice disconnected.");
                     ct.ThrowIfCancellationRequested();

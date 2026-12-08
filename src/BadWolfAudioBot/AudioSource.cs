@@ -6,21 +6,46 @@ using NAudio.CoreAudioApi;
 namespace BadWolfAudioBot;
 
 internal sealed record AudioSource(string Label, string? DeviceId, int ProcessId = 0,
-    nint Window = default, DateTime ProcessStartedUtc = default)
+    nint Window = default, DateTime ProcessStartedUtc = default,
+    int CaptureRootId = 0, DateTime CaptureRootStartedUtc = default)
 {
     public bool IsDevice => DeviceId is not null;
+
+    // The owner of a visible window and the root of its audio-rendering
+    // process group need not be the same process (e.g. embedded browsers).
+    public int TargetProcessId => CaptureRootId == 0 ? ProcessId : CaptureRootId;
+
+    internal AudioSource WithCaptureRoot(int processId)
+    {
+        if (IsDevice || processId <= 0)
+            throw new InvalidOperationException("A valid application process is required.");
+        using var process = Process.GetProcessById(processId);
+        if (process.HasExited)
+            throw new InvalidOperationException("Audio process has already exited.");
+        return this with
+        {
+            CaptureRootId = processId,
+            CaptureRootStartedUtc = process.StartTime.ToUniversalTime()
+        };
+    }
+
+    private static bool IsSameProcess(int id, DateTime startedUtc)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(id);
+            return !process.HasExited && process.StartTime.ToUniversalTime() == startedUtc;
+        }
+        catch { return false; }
+    }
 
     public bool IsSameWindow()
     {
         if (IsDevice) return true;
         if (!IsWindow(Window) || GetWindowThreadProcessId(Window, out uint pid) == 0 || pid != (uint)ProcessId)
             return false;
-        try
-        {
-            using var process = Process.GetProcessById(ProcessId);
-            return !process.HasExited && process.StartTime.ToUniversalTime() == ProcessStartedUtc;
-        }
-        catch { return false; }
+        return IsSameProcess(ProcessId, ProcessStartedUtc) &&
+            (CaptureRootId == 0 || IsSameProcess(CaptureRootId, CaptureRootStartedUtc));
     }
 
     public static List<AudioSource> Devices()

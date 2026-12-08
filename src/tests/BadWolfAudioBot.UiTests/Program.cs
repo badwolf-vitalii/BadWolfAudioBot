@@ -1,4 +1,6 @@
 using System.IO;
+using System.Diagnostics;
+using System.Windows.Interop;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -142,6 +144,18 @@ internal static class Program
             Dispatcher.PushFrame(frame);
             Check(button.IsVisible && button.IsEnabled, "real local browser page loaded: " + result.Text);
             Check(result.Text.StartsWith("Ready.", StringComparison.Ordinal), "readiness shown after browser controls verified");
+            using var owner = Process.GetCurrentProcess();
+            var view = (Microsoft.Web.WebView2.Wpf.WebView2)dialog.FindName("TestBrowser");
+            int browserPid = checked((int)view.CoreWebView2.BrowserProcessId);
+            var hostSource = new AudioSource("test", null, owner.Id, new WindowInteropHelper(dialog).Handle,
+                owner.StartTime.ToUniversalTime());
+            var browserSource = hostSource.WithCaptureRoot(browserPid);
+            Check(hostSource.IsSameWindow() && hostSource.TargetProcessId == owner.Id, "ordinary window retains host process");
+            Check(browserPid != owner.Id && browserSource.TargetProcessId == browserPid &&
+                browserSource.ProcessId == owner.Id && browserSource.IsSameWindow(), "browser audio root and window owner are independently validated");
+            Check(!(browserSource with { CaptureRootStartedUtc = DateTime.UnixEpoch }).IsSameWindow(),
+                "reject stale audio process identity");
+            Check(new AudioSource("device", "device-id").IsSameWindow(), "device source is unchanged");
         }
         finally
         {

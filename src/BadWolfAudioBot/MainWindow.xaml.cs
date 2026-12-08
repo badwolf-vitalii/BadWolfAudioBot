@@ -358,7 +358,7 @@ public partial class MainWindow : Window
             bool deviceMode = DeviceMode.IsChecked == true;
             SourceHint.Text = deviceMode
                 ? "All sounds on this playback device are shared, including notifications and Discord calls. Avoid audio feedback."
-                : "Only the selected window's process and child processes are captured. Other windows or tabs in that process may also be heard.";
+                : "The selected window's audio process group is captured. For this app, the embedded browser's own process group is used. Other windows or tabs in a shared process may also be heard.";
             var sources = deviceMode ? AudioSource.Devices() : AudioSource.Windows();
             SourceBox.ItemsSource = sources;
             SourceBox.SelectedItem = sources.FirstOrDefault(x => old is not null &&
@@ -397,6 +397,27 @@ public partial class MainWindow : Window
         if (source.IsDevice && MessageBox.Show(this,
             "All audio played on this device may be transmitted, including private calls and notifications. Start sharing it?",
             "Share playback device", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        // A WPF window's owner PID is not necessarily the root of its
+        // embedded browser's rendering processes. Resolve the app-owned
+        // browser at start time, never from a global list of msedge processes.
+        if (!source.IsDevice && source.ProcessId == Environment.ProcessId &&
+            source.Window == new WindowInteropHelper(this).Handle)
+        {
+            try
+            {
+                if (spotifyPanel.GetEmbeddedBrowserProcessId() is not int browserPid)
+                {
+                    StatusText.Text = "Open the embedded browser tab and wait until it loads before selecting BadWolfAudioBot.";
+                    return;
+                }
+                source = source.WithCaptureRoot(browserPid);
+            }
+            catch (Exception ex)
+            {
+                StatusText.Text = $"Embedded browser audio source unavailable: {ex.Message}";
+                return;
+            }
+        }
         operation = StreamAsync(source, channel);
         await operation;
     }

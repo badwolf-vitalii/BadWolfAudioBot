@@ -13,13 +13,13 @@ internal static class WasapiCaptureSession
         using var enumerator = source.IsDevice ? new MMDeviceEnumerator() : null;
         using var device = source.IsDevice ? enumerator!.GetDevice(source.DeviceId!) : null;
         if (!source.IsSameWindow())
-            throw new InvalidOperationException("Selected window has closed.");
+            throw new InvalidOperationException("Selected window or audio process has closed.");
         using var client = source.IsDevice
             ? device!.AudioClient
-            : ProcessLoopbackActivation.Activate((uint)source.ProcessId);
+            : ProcessLoopbackActivation.Activate((uint)source.TargetProcessId);
         stop.ThrowIfCancellationRequested();
         if (!source.IsSameWindow())
-            throw new InvalidOperationException("Selected window has closed.");
+            throw new InvalidOperationException("Selected window or audio process has closed.");
 
         using var audioReady = new EventWaitHandle(false, EventResetMode.AutoReset);
         var flags = AudioClientStreamFlags.Loopback | AudioClientStreamFlags.EventCallback |

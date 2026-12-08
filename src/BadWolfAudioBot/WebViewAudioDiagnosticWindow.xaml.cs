@@ -214,18 +214,48 @@ public partial class WebViewAudioDiagnosticWindow : Window
         var cancel = new CancellationTokenSource();
         activeMeasurement = cancel;
         var token = cancel.Token;
-        Task capture = Task.CompletedTask;
         try
         {
             var hwnd = new WindowInteropHelper(this).Handle;
             using var process = Process.GetCurrentProcess();
-            var source = new AudioSource("Local WebView2 test", null, process.Id, hwnd,
+            var hostSource = new AudioSource("Local WebView2 test", null, process.Id, hwnd,
                 process.StartTime.ToUniversalTime());
+            var browserSource = hostSource.WithCaptureRoot(checked((int)browser.BrowserProcessId));
             string processes = string.Join(", ", browser.Environment.GetProcessInfos()
                 .Select(x => $"{x.Kind}:{x.ProcessId}"));
             DiagnosticLog.Write("Window audio test",
                 $"Host PID={process.Id}; diagnostic browser PID={browser.BrowserProcessId}; processes={processes}");
-            ResultText.Text = "Measuring the application's process-loopback signal…";
+            ResultText.Text = "Measuring host and local browser process trees in parallel…";
+            string[] results = await Task.WhenAll(
+                MeasureAsync("Host", hostSource, token),
+                MeasureAsync("Browser", browserSource, token));
+            if (closed) return;
+            string result = string.Join(Environment.NewLine, results) +
+                Environment.NewLine + $"Browser playing: {browser.IsDocumentPlayingAudio}.";
+            DiagnosticLog.Write("Window audio test", result);
+            ResultText.Text = result;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!closed) ReportFailure($"Diagnostic failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            activeMeasurement = null;
+            cancel.Dispose();
+            measuring = false;
+            if (!closed) PlayToneButton.IsEnabled = pageReady && !startingTone && !browser.IsDocumentPlayingAudio;
+        }
+    }
+
+    private static async Task<string> MeasureAsync(string label, AudioSource source, CancellationToken stop)
+    {
+        var cancel = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var token = cancel.Token;
+        Task capture = Task.CompletedTask;
+        try
+        {
             var buffer = new PcmBuffer(PcmBuffer.FrameBytes * 15);
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             capture = Task.Factory.StartNew(() =>
@@ -246,33 +276,21 @@ public partial class WebViewAudioDiagnosticWindow : Window
                 received += buffer.Read(frame, PcmBuffer.FrameBytes * 8);
                 peak = Math.Max(peak, PcmBuffer.ApplyVolume(frame, 1));
             }
-            bool playing = !closed && browser.IsDocumentPlayingAudio;
-            string result = $"Host capture: {received} PCM bytes, peak {peak:P2}; browser playing: {playing}.";
-            DiagnosticLog.Write("Window audio test", result);
-            if (!closed)
-                ResultText.Text = result + (peak >= 0.001
-                    ? " Signal detected. Process-loopback works for this unprotected test."
-                    : " No signal detected. Process-loopback did not capture the test tone.");
+            return $"{label} PID {source.TargetProcessId}: {received} PCM bytes, peak {peak:P2} — " +
+                (peak >= 0.001 ? "Signal detected" : "No signal detected");
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception ex)
-        {
-            DiagnosticLog.Write("Window audio test", $"Diagnostic failed: {ex.GetType().Name}: {ex.Message}");
-            if (!closed) ResultText.Text = $"Diagnostic failed: {ex.Message}";
-        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
+        catch (Exception ex) { return $"{label} capture failed: {ex.GetType().Name}: {ex.Message}"; }
         finally
         {
             cancel.Cancel();
-            // The existing native activation can take time. Keep the token alive
-            // until the capture worker finishes, without blocking the dialog.
+            // The native activation can outlive a timeout. Observe the worker
+            // and keep its cancellation source alive until it has finished.
             _ = capture.ContinueWith(task =>
             {
                 if (task.IsFaulted) _ = task.Exception;
                 cancel.Dispose();
             }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            activeMeasurement = null;
-            measuring = false;
-            if (!closed) PlayToneButton.IsEnabled = pageReady && !startingTone && !browser.IsDocumentPlayingAudio;
         }
     }
 

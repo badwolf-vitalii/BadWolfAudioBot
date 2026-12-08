@@ -175,6 +175,12 @@ public partial class SpotifyPanel : UserControl
         UpdateControls();
     }
 
+    internal int? GetEmbeddedBrowserProcessId()
+    {
+        if (closing || SpotifyBrowser.CoreWebView2 is not { } browser) return null;
+        return browser.BrowserProcessId == 0 ? null : checked((int)browser.BrowserProcessId);
+    }
+
     private Task EnsureBrowserAsync()
     {
         if (closing || SpotifyBrowser.CoreWebView2 is not null) return Task.CompletedTask;
