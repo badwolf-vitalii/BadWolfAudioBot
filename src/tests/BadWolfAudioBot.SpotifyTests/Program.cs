@@ -130,6 +130,66 @@ Check(messages.Contains("HTTP 401") && messages.Contains("attempt=2") &&
 Check(!new[] { "Song & Artist", "Song%20%26%20Artist", "access2", "refresh2", "access3" }.Any(messages.Contains),
     "HTTP diagnostics exclude search parameters and refreshed credentials");
 
+// Reloaded Connect sessions may have a different device ID.
+var oldEdge = new SpotifyDevice("old-edge", "Web Player (Microsoft Edge)", false, "computer");
+var newEdge = new SpotifyDevice("new-edge", oldEdge.Name, false, "computer");
+var phone = new SpotifyDevice("phone", "Phone", true, "smartphone");
+Check(SpotifyDeviceSelection.Resolve([newEdge, phone], oldEdge) == newEdge, "restore unique browser after ID rotation, even inactive");
+Check(SpotifyDeviceSelection.Resolve([oldEdge, newEdge], oldEdge) == oldEdge, "keep still-valid exact ID");
+Check(SpotifyDeviceSelection.Resolve([newEdge, newEdge with { Id = "ambiguous-edge" }, phone], oldEdge) is null,
+    "do not guess between duplicate browser names");
+Check(SpotifyDeviceSelection.Resolve([phone], oldEdge) is null, "never substitute unrelated active device");
+Check(SpotifyDeviceSelection.Resolve([newEdge], null) == newEdge, "single inactive device selected by default");
+Check(SpotifyDeviceSelection.Resolve([newEdge, phone], null) == phone, "unique active device selected by default");
+Check(SpotifyDeviceSelection.Resolve([], oldEdge) is null, "empty list retains no visible selection");
+
+List<SpotifyDevice>? recoveredList = null;
+SpotifyDevice? recoveredSelection = null;
+void ApplyRecovered(List<SpotifyDevice> list, SpotifyDevice? selection)
+{
+    recoveredList = list;
+    recoveredSelection = selection;
+}
+handler.Add(HttpMethod.Put, "https://api.spotify.com/v1/me/player/play?device_id=old-edge", (r,b) => Reply(HttpStatusCode.NotFound));
+handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player/devices", (r,b) =>
+    Reply(HttpStatusCode.OK, """{"devices":[{"id":"old-edge","name":"Web Player (Microsoft Edge)","type":"computer"},{"id":"new-edge","name":"Web Player (Microsoft Edge)","type":"computer"}]}"""));
+handler.Add(HttpMethod.Put, "https://api.spotify.com/v1/me/player/play?device_id=new-edge", (r,b) => Reply(HttpStatusCode.NoContent));
+var recovered = await api.ExecuteWithDeviceRecoveryAsync(oldEdge,
+    (device, ct) => api.PlayAsync(track!, device.Id, ct), ApplyRecovered, default);
+Check(recovered.Id == "new-edge" && recoveredSelection == recovered &&
+    recoveredList!.All(x => x.Id != "old-edge"), "404 refreshes once and retries matching new device ID");
+handler.Add(HttpMethod.Post, "https://api.spotify.com/v1/me/player/next?device_id=old-edge", (r,b) => Reply(HttpStatusCode.NotFound));
+handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player/devices", (r,b) =>
+    Reply(HttpStatusCode.OK, """{"devices":[{"id":"phone","name":"Phone","type":"smartphone","is_active":true}]}"""));
+try
+{
+    await api.ExecuteWithDeviceRecoveryAsync(oldEdge,
+        (device, ct) => api.ControlAsync(PlaybackCommand.Next, device.Id, ct), ApplyRecovered, default);
+    throw new Exception("Unrelated replacement accepted");
+}
+catch (SpotifyException ex) { Check(ex.StatusCode == HttpStatusCode.NotFound && recoveredSelection is null, "404 does not redirect command to unrelated device"); }
+handler.Add(HttpMethod.Put, "https://api.spotify.com/v1/me/player/pause?device_id=old-edge", (r,b) => Reply(HttpStatusCode.TooManyRequests));
+try
+{
+    await api.ExecuteWithDeviceRecoveryAsync(oldEdge,
+        (device, ct) => api.ControlAsync(PlaybackCommand.Pause, device.Id, ct), ApplyRecovered, default);
+    throw new Exception("Rate limit not reported");
+}
+catch (SpotifyException ex) { Check(ex.Message.Contains("rate limit"), "rate limit does not trigger discovery or replay"); }
+handler.Add(HttpMethod.Put, "https://api.spotify.com/v1/me/player/play?device_id=old-edge", (r,b) => Reply(HttpStatusCode.NotFound));
+handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player/devices", (r,b) =>
+    Reply(HttpStatusCode.OK, """{"devices":[{"id":"new-edge","name":"Web Player (Microsoft Edge)","type":"computer"}]}"""));
+handler.Add(HttpMethod.Put, "https://api.spotify.com/v1/me/player/play?device_id=new-edge", (r,b) => Reply(HttpStatusCode.NotFound));
+try
+{
+    await api.ExecuteWithDeviceRecoveryAsync(oldEdge,
+        (device, ct) => api.ControlAsync(PlaybackCommand.Resume, device.Id, ct), ApplyRecovered, default);
+    throw new Exception("Second 404 swallowed");
+}
+catch (SpotifyException ex) { Check(ex.StatusCode == HttpStatusCode.NotFound && recoveredSelection is null && recoveredList!.Count == 0,
+    "second 404 clears stale selection without further retries"); }
+Check(handler.Remaining == 0, "bounded recovery request sequences");
+
 if (OperatingSystem.IsWindows())
 {
     string dir = Path.Combine(Path.GetTempPath(), "BadWolfSpotifyController.Tests", Guid.NewGuid().ToString("N"));

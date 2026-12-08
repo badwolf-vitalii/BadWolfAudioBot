@@ -6,11 +6,35 @@ using System.Text.Json;
 
 namespace BadWolfAudioBot.Spotify;
 
-internal sealed class SpotifyException(string message) : Exception(message) { }
+internal sealed class SpotifyException(string message, HttpStatusCode? statusCode = null) : Exception(message)
+{
+    internal HttpStatusCode? StatusCode { get; } = statusCode;
+}
 
-internal sealed record SpotifyDevice(string Id, string Name, bool Active)
+internal sealed record SpotifyDevice(string Id, string Name, bool Active, string? Type = null)
 {
     public string Label => Active ? Name + " (active)" : Name;
+}
+
+// Device IDs can change when a Spotify Connect client reconnects. A name/type
+// is only a fallback hint, not a unique identifier: never guess between matches
+// or silently switch a previous selection to an unrelated active device.
+internal static class SpotifyDeviceSelection
+{
+    internal static SpotifyDevice? Resolve(IReadOnlyList<SpotifyDevice> devices, SpotifyDevice? previous)
+    {
+        if (previous is not null)
+        {
+            var exact = devices.FirstOrDefault(x => x.Id == previous.Id);
+            if (exact is not null) return exact;
+            var matching = devices.Where(x =>
+                string.Equals(x.Name, previous.Name, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(x.Type, previous.Type, StringComparison.OrdinalIgnoreCase)).ToList();
+            return matching.Count == 1 ? matching[0] : null;
+        }
+        var active = devices.Where(x => x.Active).ToList();
+        return active.Count == 1 ? active[0] : devices.Count == 1 ? devices[0] : null;
+    }
 }
 
 internal sealed record SpotifyTrack(string Uri, string Name, string Artists)
@@ -193,7 +217,7 @@ internal sealed class SpotifyApi
             case 400: return new SpotifyException("Spotify rejected the request. Check the Client ID, redirect URI and selected track.");
             case 401: return new SpotifyException("Spotify authorization failed. Forget the account and connect again.");
             case 403: return new SpotifyException("Spotify refused access. Check Premium, the app allowlist, granted permissions and device restrictions.");
-            case 404: return new SpotifyException("Spotify device is unavailable. Open Spotify, then refresh the device list.");
+            case 404: return new SpotifyException("Spotify device is unavailable.", HttpStatusCode.NotFound);
             case 429:
                 JsonDocument? own = null;
                 try
@@ -231,7 +255,7 @@ internal sealed class SpotifyApi
                     restricted ? "excluded: restricted" : "included";
                 Log($"Device: {DescribeDevice(device)}; {disposition}.");
                 if (string.IsNullOrEmpty(id) || restricted) continue;
-                result.Add(new(id, String(device, "name") ?? "Spotify device", True(device, "is_active")));
+                result.Add(new(id, String(device, "name") ?? "Spotify device", True(device, "is_active"), String(device, "type")));
             }
         }
         else Log("Devices response has no valid devices array.");
@@ -270,6 +294,46 @@ internal sealed class SpotifyApi
             _ => throw new ArgumentOutOfRangeException(nameof(command))
         };
         using var response = await SendAsync(method, $"me/player/{endpoint}?device_id=" + Uri.EscapeDataString(deviceId), null, ct);
+    }
+
+    // Only recover from an explicitly rejected device command (404). Do not
+    // retry timeouts, rate limits, permission errors, or a failed search.
+    internal async Task<SpotifyDevice> ExecuteWithDeviceRecoveryAsync(SpotifyDevice target,
+        Func<SpotifyDevice, CancellationToken, Task> send,
+        Action<List<SpotifyDevice>, SpotifyDevice?> applyDevices, CancellationToken ct)
+    {
+        try
+        {
+            await send(target, ct);
+            return target;
+        }
+        catch (SpotifyException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            Log("Selected device rejected the command (404); rediscovering once.");
+            // Drop the rejected selection even if discovery itself fails.
+            applyDevices([], null);
+            var fresh = await GetDevicesAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            // The server explicitly rejected this ID. Do not reuse it, even
+            // if the device list is temporarily stale.
+            fresh.RemoveAll(x => x.Id == target.Id);
+            var replacement = SpotifyDeviceSelection.Resolve(fresh, target);
+            applyDevices(fresh, replacement);
+            if (replacement is null)
+                throw new SpotifyException("The selected Spotify device is not available yet. Start playback in the web player or choose a device.", HttpStatusCode.NotFound);
+            Log("Retrying rejected device command once on the updated device ID.");
+            try
+            {
+                await send(replacement, ct);
+                return replacement;
+            }
+            catch (SpotifyException retryError) when (retryError.StatusCode == HttpStatusCode.NotFound)
+            {
+                fresh.RemoveAll(x => x.Id == replacement.Id);
+                applyDevices(fresh, null);
+                throw;
+            }
+        }
     }
 
     // GET /me needs no extra scopes for the display name. Do not retain or

@@ -109,6 +109,20 @@ internal static class Program
             Check(browser.CreationProperties.UserDataFolder ==
                 BadWolfAudioBot.Spotify.SpotifyPanel.BrowserProfilePath, "persistent embedded browser profile");
             Check(browser.Source is null, "browser initializes lazily on a loaded window");
+            var connectDevices = (ComboBox)spotify.FindName("DeviceBox");
+            var oldEdge = new BadWolfAudioBot.Spotify.SpotifyDevice("old-edge", "Web Player (Microsoft Edge)", true, "computer");
+            connectDevices.ItemsSource = new[] { oldEdge };
+            connectDevices.SelectedItem = oldEdge;
+            spotify.BeginBrowserNavigation(1);
+            Check(connectDevices.SelectedItem is null && connectDevices.Items.Count == 0,
+                "top-level browser navigation clears cached Connect ID");
+            spotify.BeginBrowserNavigation(2);
+            Check(!spotify.CompleteBrowserNavigation(1, true),
+                "overlapping older navigation cannot mark current page ready");
+            Check(spotify.CompleteBrowserNavigation(2, true) &&
+                !spotify.CompleteBrowserNavigation(2, true), "only latest navigation completion processed once");
+            // No real Spotify authorization in UI tests; no HTTP requests are issued.
+            ((Button)spotify.FindName("ForgetButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var apiSettings = (Expander)spotify.FindName("ApiSettings");
             var playbackToolbar = (Border)spotify.FindName("PlaybackToolbar");
             var transport = (Panel)spotify.FindName("Transport");
