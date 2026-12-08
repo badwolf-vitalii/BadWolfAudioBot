@@ -444,10 +444,12 @@ public partial class SpotifyPanel : UserControl
     }
 
     private Task<SpotifyDevice> ExecuteDeviceCommandAsync(SpotifyApi current, SpotifyDevice device,
-        long generation, Func<SpotifyDevice, CancellationToken, Task> send, CancellationToken ct) =>
+        long generation, Func<SpotifyDevice, CancellationToken, Task> send, CancellationToken ct,
+        Func<bool>? allowed = null) =>
         current.ExecuteWithDeviceRecoveryAsync(device, (target, token) =>
         {
             EnsureDeviceGeneration(generation);
+            CheckPlaybackAllowed(allowed, token);
             return send(target, token);
         }, (devices, selected) =>
         {
@@ -468,40 +470,112 @@ public partial class SpotifyPanel : UserControl
 
     private Task SearchAndPlayAsync() => RunAsync(async ct =>
     {
-        var current = api ?? throw new SpotifyException("Connect Spotify first.");
         string query = SearchBox.Text.Trim();
-        if (query.Length == 0) return;
+        if (query.Length > 0) await SearchAndPlayCoreAsync(query, ct);
+    });
+
+    private static void CheckPlaybackAllowed(Func<bool>? allowed, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (allowed is not null && !allowed())
+            throw new SpotifyException("Playback command no longer allowed: check the voice channel and desktop permission.");
+    }
+
+    private async Task<SpotifyTrack?> SearchAndPlayCoreAsync(string query, CancellationToken ct,
+        Func<bool>? allowed = null)
+    {
+        CheckPlaybackAllowed(allowed, ct);
+        var current = api ?? throw new SpotifyException("Connect Spotify first.");
         long generation = deviceGeneration;
         var device = await GetCommandDeviceAsync(current, generation, ct);
+        CheckPlaybackAllowed(allowed, ct);
         StatusText.Text = "Searching Spotify…";
         var track = await current.SearchFirstAsync(query, ct);
         if (track is null)
         {
             StatusText.Text = "No tracks found.";
-            return;
+            return null;
         }
         device = await ExecuteDeviceCommandAsync(current, device, generation,
-            (target, token) => current.PlayAsync(track, target.Id, token), ct);
+            (target, token) => current.PlayAsync(track, target.Id, token), ct, allowed);
         EnsureDeviceGeneration(generation);
         TrackText.Text = track.Label;
         TrackStatus.Text = "Playback requested on " + device.Name + ".";
         StatusText.Text = "Spotify accepted the play command.";
-    });
+        return track;
+    }
+
+    private async Task ControlCoreAsync(PlaybackCommand command, CancellationToken ct, Func<bool>? allowed = null)
+    {
+        CheckPlaybackAllowed(allowed, ct);
+        var current = api ?? throw new SpotifyException("Connect Spotify first.");
+        long generation = deviceGeneration;
+        var device = await GetCommandDeviceAsync(current, generation, ct);
+        device = await ExecuteDeviceCommandAsync(current, device, generation,
+            (target, token) => current.ControlAsync(command, target.Id, token), ct, allowed);
+        EnsureDeviceGeneration(generation);
+        TrackStatus.Text = command + " requested on " + device.Name + ".";
+        StatusText.Text = "Spotify accepted the playback command. Refresh to see the current track.";
+    }
 
     private async void Transport_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button || !Enum.TryParse<PlaybackCommand>(button.Tag as string, out var command)) return;
-        await RunAsync(async ct =>
+        await RunAsync(ct => ControlCoreAsync(command, ct));
+    }
+
+    // Both local and Discord commands use the same operation gate and device
+    // recovery; remote commands cannot choose an unrelated device automatically.
+    internal async Task<string> ExecuteChatCommandAsync(ChatPlaybackRequest request, Func<bool> allowed,
+        CancellationToken voiceSessionToken)
+    {
+        if (closing || voiceSessionToken.IsCancellationRequested || !allowed())
+            return "Playback commands are not available in this voice session.";
+        if (busy || browserNavigating) return "Spotify is busy. Try again shortly.";
+        if (api?.HasSession != true) return "Connect Spotify in BadWolfAudioBot first.";
+        if (preferredDevice is null && DeviceBox.SelectedItem is not SpotifyDevice)
+            return "Select a Spotify Connect device in BadWolfAudioBot first.";
+        if (request.Action == ChatPlaybackAction.Play &&
+            (string.IsNullOrWhiteSpace(request.Song) || request.Song.Length > 500))
+            return "Enter a non-empty song title of at most 500 characters.";
+
+        string result = "Spotify command failed. Check the desktop controller.";
+        await RunAsync(async shutdownToken =>
         {
-            var current = api ?? throw new SpotifyException("Connect Spotify first.");
-            long generation = deviceGeneration;
-            var device = await GetCommandDeviceAsync(current, generation, ct);
-            device = await ExecuteDeviceCommandAsync(current, device, generation,
-                (target, token) => current.ControlAsync(command, target.Id, token), ct);
-            EnsureDeviceGeneration(generation);
-            TrackStatus.Text = command + " requested on " + device.Name + ".";
-            StatusText.Text = "Spotify accepted the playback command. Refresh to see the current track.";
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(shutdownToken, voiceSessionToken);
+            var ct = linked.Token;
+            try
+            {
+                if (request.Action == ChatPlaybackAction.Play)
+                {
+                    var track = await SearchAndPlayCoreAsync(request.Song!.Trim(), ct, allowed);
+                    result = track is null ? "No tracks found." : "Playback requested: " + track.Label;
+                }
+                else
+                {
+                    var command = request.Action switch
+                    {
+                        ChatPlaybackAction.Stop or ChatPlaybackAction.Pause => PlaybackCommand.Pause,
+                        ChatPlaybackAction.Resume => PlaybackCommand.Resume,
+                        ChatPlaybackAction.Next => PlaybackCommand.Next,
+                        ChatPlaybackAction.Previous => PlaybackCommand.Previous,
+                        _ => throw new ArgumentOutOfRangeException(nameof(request))
+                    };
+                    await ControlCoreAsync(command, ct, allowed);
+                    result = request.Action switch
+                    {
+                        ChatPlaybackAction.Stop => "Playback stopped (paused). The bot remains connected.",
+                        ChatPlaybackAction.Pause => "Playback paused.",
+                        ChatPlaybackAction.Resume => "Playback resumed.",
+                        ChatPlaybackAction.Next => "Next track requested.",
+                        _ => "Previous track requested."
+                    };
+                }
+            }
+            catch (SpotifyException ex) { result = ex.Message; throw; }
+            catch (OperationCanceledException) { result = "Playback command cancelled or timed out."; throw; }
         });
+        return result;
     }
 
     internal Task CloseAsync() => closeTask ??= CloseCoreAsync();

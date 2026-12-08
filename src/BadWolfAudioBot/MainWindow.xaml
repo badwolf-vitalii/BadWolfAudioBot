@@ -139,6 +139,11 @@
                                 </DockPanel>
                             </StackPanel>
                         </Grid>
+                        <CheckBox x:Name="DiscordCommandsEnabled" Content="Allow Spotify playback commands from Discord"
+                                  IsChecked="False" Margin="0,10,0,4"
+                                  ToolTip="Allow members in the bot's active voice channel to control the selected Spotify device."/>
+                        <TextBlock x:Name="DiscordCommandsStatus" Text="Connect the bot to register /play, /stop, /pause, /resume, /next and /prev."
+                                   Style="{StaticResource HintStyle}" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource CardStyle}" Padding="14,12">

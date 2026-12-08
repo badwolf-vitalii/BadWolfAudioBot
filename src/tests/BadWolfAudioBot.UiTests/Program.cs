@@ -44,6 +44,9 @@ internal static class Program
             const string clientId = "0123456789abcdef0123456789abcdef";
             spotifyStore.Save(new BadWolfAudioBot.Spotify.ControllerSettings { ClientId = clientId, DarkTheme = false });
             var window = new MainWindow(store, spotifyStore);
+            Check(Find<CheckBox>(window, "DiscordCommandsEnabled").IsChecked == false,
+                "remote playback permission is off at launch");
+            CheckDiscordCommands();
             var password = Find<PasswordBox>(window, "TokenBox");
             var toggle = Find<Button>(window, "ThemeToggle");
             var source = Find<ComboBox>(window, "SourceBox");
@@ -263,6 +266,32 @@ internal static class Program
 
     // Real main-window startup with a hidden WebView2 and fake personal API.
     // The local page and isolated profile do not contact Spotify.
+    private static void CheckDiscordCommands()
+    {
+        var builders = DiscordPlaybackCommands.BuildCommands();
+        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "stop", "pause", "resume", "next", "prev" }),
+            "all six Discord slash commands");
+        Check(builders[0].Options.Count == 1 && builders[0].Options[0].Name == "song" &&
+            builders[0].Options[0].IsRequired == true && builders[0].Options[0].MaxLength == 500,
+            "required song argument");
+        foreach (var builder in builders) _ = builder.Build();
+        Check(DiscordPlaybackCommands.TryParse("play", "  Artist - Track  ", out var play) &&
+            play == new ChatPlaybackRequest(ChatPlaybackAction.Play, "Artist - Track"), "parse song request");
+        Check(!DiscordPlaybackCommands.TryParse("play", "   ", out _) &&
+            !DiscordPlaybackCommands.TryParse("play", new string('a', 501), out _) &&
+            !DiscordPlaybackCommands.TryParse("unknown", null, out _), "reject invalid command input");
+        Check(ChatPlaybackAccess.IsAllowed(true, true, 1, 1, 2, 2, 2, false), "same live channel permitted");
+        Check(!ChatPlaybackAccess.IsAllowed(false, true, 1, 1, 2, 2, 2, false) &&
+            !ChatPlaybackAccess.IsAllowed(true, false, 1, 1, 2, 2, 2, false) &&
+            !ChatPlaybackAccess.IsAllowed(true, true, 1, 3, 2, 2, 2, false) &&
+            !ChatPlaybackAccess.IsAllowed(true, true, 1, 1, 2, 2, 3, false) &&
+            !ChatPlaybackAccess.IsAllowed(true, true, 1, 1, 2, 3, 2, false) &&
+            !ChatPlaybackAccess.IsAllowed(true, true, 1, null, 2, 2, 2, false) &&
+            !ChatPlaybackAccess.IsAllowed(true, true, 1, 1, 2, 2, 2, true) &&
+            !ChatPlaybackAccess.IsAllowed(true, true, 1, 1, null, null, null, false),
+            "deny disabled, offline, different guild/channel, DM, bot and missing voice state");
+    }
+
     private static void RunStartupSpotifyTest()
     {
         string directory = Path.Combine(Path.GetTempPath(), "BadWolfAudioBot.UiTests", Guid.NewGuid().ToString("N"));
@@ -310,6 +339,40 @@ internal static class Program
                 "dispatcher remains responsive after switching tabs");
             Check(handler.Tokens == 1 && handler.Devices == 2 && handler.Playback == 1 && handler.Profiles == 1,
                 "switching tabs does not trigger duplicate refresh");
+
+            string Execute(ChatPlaybackAction action, string? song = null, Func<bool>? allowed = null,
+                CancellationToken token = default)
+            {
+                var task = spotify.ExecuteChatCommandAsync(new(action, song), allowed ?? (() => true), token);
+                PumpUntil(() => task.IsCompleted, TimeSpan.FromSeconds(10), "Discord command completes: " + action);
+                return task.GetAwaiter().GetResult();
+            }
+            Check(Execute(ChatPlaybackAction.Play, "Artist - Track").Contains("Test track") &&
+                handler.LastWrite == "play" && handler.LastBody.Contains("spotify:track:test"),
+                "remote play searches and sends the first result to the selected device");
+            foreach (var (action, endpoint) in new[]
+            {
+                (ChatPlaybackAction.Stop, "pause"), (ChatPlaybackAction.Pause, "pause"),
+                (ChatPlaybackAction.Resume, "play"), (ChatPlaybackAction.Next, "next"),
+                (ChatPlaybackAction.Previous, "previous")
+            })
+            {
+                string result = Execute(action);
+                Check(handler.LastWrite == endpoint && !result.Contains("failed"),
+                    "remote " + action + " uses the existing playback API");
+            }
+            int writes = handler.Writes;
+            Check(Execute(ChatPlaybackAction.Play, "Artist - Track", () => false).Contains("not available") &&
+                handler.Writes == writes, "denied remote command sends nothing");
+            bool permission = true;
+            handler.OnSearch = () => permission = false;
+            Check(Execute(ChatPlaybackAction.Play, "Artist - Track", () => permission).Contains("no longer allowed") &&
+                handler.Writes == writes, "revocation during search prevents playback");
+            handler.OnSearch = null;
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            Check(Execute(ChatPlaybackAction.Next, token: cancelled.Token).Contains("not available") &&
+                handler.Writes == writes, "ended voice session prevents playback");
         }
         finally
         {
@@ -344,7 +407,9 @@ internal static class Program
 
     private sealed class StartupSpotifyHandler : HttpMessageHandler
     {
-        internal int Tokens, Devices, Playback, Profiles;
+        internal int Tokens, Devices, Playback, Profiles, Writes;
+        internal string LastWrite = "", LastBody = "";
+        internal Action? OnSearch;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -372,7 +437,24 @@ internal static class Program
                     Profiles++;
                     body = """{"display_name":"Test account"}""";
                     break;
-                default: throw new InvalidOperationException("Unexpected startup API request: " + request.Method);
+                default:
+                    if (request.Method == HttpMethod.Get && url.StartsWith("https://api.spotify.com/v1/search?", StringComparison.Ordinal))
+                    {
+                        OnSearch?.Invoke();
+                        body = """{"tracks":{"items":[{"uri":"spotify:track:test","name":"Test track","artists":[{"name":"Test artist"}]}]}}""";
+                    }
+                    else if ((request.Method == HttpMethod.Put || request.Method == HttpMethod.Post) &&
+                        url.StartsWith("https://api.spotify.com/v1/me/player/", StringComparison.Ordinal) &&
+                        url.EndsWith("?device_id=startup-edge", StringComparison.Ordinal))
+                    {
+                        Writes++;
+                        LastWrite = request.RequestUri!.AbsolutePath.Split('/').Last();
+                        LastBody = request.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult() ?? "";
+                        status = HttpStatusCode.NoContent;
+                        body = "";
+                    }
+                    else throw new InvalidOperationException("Unexpected startup API request: " + request.Method);
+                    break;
             }
             return Task.FromResult(new HttpResponseMessage(status)
             {

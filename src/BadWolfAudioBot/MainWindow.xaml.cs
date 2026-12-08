@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private AppSettings settings = new();
     private bool darkTheme;
     private DiscordSocketClient? client;
+    private DiscordPlaybackCommands? playbackCommands;
     private CancellationTokenSource? streamStop;
     private AudioRelay? relay;
     private readonly CancellationTokenSource shutdown = new();
@@ -247,6 +248,9 @@ public partial class MainWindow : Window
                 UdpSocketProvider = () => new GuardedUdpSocket()
             });
             client = socket;
+            playbackCommands = new DiscordPlaybackCommands(socket, (interaction, request) =>
+                Dispatcher.InvokeAsync(new Func<Task<string>>(() =>
+                    ExecuteDiscordPlaybackAsync(socket, interaction, request))).Task.Unwrap());
             socket.Log += entry =>
             {
                 if (entry.Source.StartsWith("Audio", StringComparison.OrdinalIgnoreCase) ||
@@ -320,6 +324,9 @@ public partial class MainWindow : Window
     {
         var socket = client;
         client = null;
+        playbackCommands?.Dispose();
+        playbackCommands = null;
+        DiscordCommandsStatus.Text = "Connect the bot to register slash commands.";
         ServerBox.ItemsSource = null;
         ChannelBox.ItemsSource = null;
         if (socket is null) return;
@@ -338,6 +345,52 @@ public partial class MainWindow : Window
         ServerBox.ItemsSource = guilds;
         ServerBox.SelectedItem = guilds.FirstOrDefault(g => g.Id == selected) ?? guilds.FirstOrDefault();
         RefreshChannels();
+        _ = RegisterPlaybackCommandsAsync();
+    }
+
+    private async Task RegisterPlaybackCommandsAsync()
+    {
+        var commands = playbackCommands;
+        if (closing || commands is null || client?.ConnectionState != ConnectionState.Connected ||
+            ServerBox.SelectedItem is not SocketGuild guild) return;
+        bool IsCurrent() => !closing && ReferenceEquals(commands, playbackCommands) &&
+            (ServerBox.SelectedItem as SocketGuild)?.Id == guild.Id;
+        DiscordCommandsStatus.Text = "Registering Discord playback commands…";
+        try
+        {
+            await commands.EnsureRegisteredAsync(guild);
+            if (IsCurrent())
+                DiscordCommandsStatus.Text = "Commands ready: /play, /stop, /pause, /resume, /next, /prev. Enable above and join the bot's live voice channel.";
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Write("Discord commands", $"Registration failed: {ex.GetType().Name}.");
+            if (IsCurrent())
+                DiscordCommandsStatus.Text = "Could not register commands. Check the applications.commands scope, then refresh servers.";
+        }
+    }
+
+    private Task<string> ExecuteDiscordPlaybackAsync(DiscordSocketClient socket,
+        SocketSlashCommand interaction, ChatPlaybackRequest request)
+    {
+        // Re-evaluate the live voice session before each outgoing playback command,
+        // including the retry after Spotify device ID rotation.
+        bool Allowed()
+        {
+            if (closing || !ReferenceEquals(client, socket) ||
+                socket.ConnectionState != ConnectionState.Connected ||
+                interaction.GuildId is not ulong guildId) return false;
+            var guild = socket.GetGuild(guildId);
+            var caller = guild?.GetUser(interaction.User.Id);
+            return ChatPlaybackAccess.IsAllowed(DiscordCommandsEnabled.IsChecked == true,
+                streaming && streamStop is { IsCancellationRequested: false },
+                (ServerBox.SelectedItem as SocketGuild)?.Id, guildId, activeChannelId,
+                guild?.CurrentUser?.VoiceChannel?.Id, caller?.VoiceChannel?.Id, caller?.IsBot != false);
+        }
+
+        if (!Allowed() || streamStop is null)
+            return Task.FromResult("Playback commands must be enabled in BadWolfAudioBot. Join the bot's active voice channel first.");
+        return spotifyPanel.ExecuteChatCommandAsync(request, Allowed, streamStop.Token);
     }
 
     private void RefreshChannels()
@@ -351,7 +404,11 @@ public partial class MainWindow : Window
 
     private void Server_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (IsLoaded && ChannelBox is not null) RefreshChannels();
+        if (IsLoaded && ChannelBox is not null)
+        {
+            RefreshChannels();
+            _ = RegisterPlaybackCommandsAsync();
+        }
     }
     private void RefreshChannels_Click(object sender, RoutedEventArgs e) => RefreshServers();
     private void SourceMode_Changed(object sender, RoutedEventArgs e) { if (IsLoaded) RefreshSources(); }
