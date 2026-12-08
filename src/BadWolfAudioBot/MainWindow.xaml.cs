@@ -66,6 +66,8 @@ public partial class MainWindow : Window
             StatusText.Text = "Could not load saved preferences.";
         }
         ApplyTheme(settings.DarkTheme);
+        VolumeSlider.Value = settings.VolumePercent;
+        VolumeText.Text = $"{VolumeSlider.Value:0}%";
         try
         {
             // Explicit environment configuration takes priority over a saved token.
@@ -365,8 +367,8 @@ public partial class MainWindow : Window
                 : "The selected window's audio process group is captured. For this app, the embedded browser's own process group is used. Other windows or tabs in a shared process may also be heard.";
             var sources = deviceMode ? AudioSource.Devices() : AudioSource.Windows();
             SourceBox.ItemsSource = sources;
-            SourceBox.SelectedItem = sources.FirstOrDefault(x => old is not null &&
-                (x.IsDevice ? x.DeviceId == old.DeviceId : x.Window == old.Window && x.ProcessId == old.ProcessId && x.ProcessStartedUtc == old.ProcessStartedUtc));
+            SourceBox.SelectedItem = AudioSource.SelectAfterRefresh(sources, old,
+                Environment.ProcessId, new WindowInteropHelper(this).Handle);
             if (sources.Count == 0) StatusText.Text = "No sources found. Open an application or connect a playback device, then refresh.";
         }
         catch (Exception ex)
@@ -473,6 +475,11 @@ public partial class MainWindow : Window
         e.Cancel = true;
         if (closing) return;
         closing = true;
+        VolumeSlider.IsEnabled = false;
+        // Save before asynchronous voice/browser shutdown, including when a
+        // stream is active. Preserve the existing theme and encrypted token.
+        if (settings.VolumePercent != VolumeSlider.Value)
+            TrySaveSettings(settings with { VolumePercent = VolumeSlider.Value });
         shutdown.Cancel();
         streamStop?.Cancel();
         UpdateControls();

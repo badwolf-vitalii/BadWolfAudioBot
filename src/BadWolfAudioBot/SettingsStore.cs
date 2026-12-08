@@ -9,10 +9,11 @@ namespace BadWolfAudioBot;
 internal sealed record AppSettings
 {
     public bool DarkTheme { get; init; }
+    public double VolumePercent { get; init; } = 100;
     public string? ProtectedBotToken { get; init; }
 }
 
-// The settings file contains only theme preferences and a DPAPI-protected token.
+// The settings file contains appearance and volume preferences and a DPAPI-protected token.
 // CurrentUser scope binds the secret to the Windows account; never write plaintext.
 internal sealed class SettingsStore
 {
@@ -28,7 +29,12 @@ internal sealed class SettingsStore
     public AppSettings Load()
     {
         if (!File.Exists(path)) return new AppSettings();
-        return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path)) ?? new AppSettings();
+        var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path)) ?? new AppSettings();
+        return settings with
+        {
+            VolumePercent = double.IsFinite(settings.VolumePercent)
+                ? Math.Clamp(settings.VolumePercent, 0, 100) : 100
+        };
     }
 
     public void Save(AppSettings settings)

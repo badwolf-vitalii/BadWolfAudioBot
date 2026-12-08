@@ -25,9 +25,10 @@ internal static class Program
         const string dummy = "non-secret-ui-smoke-test-token";
         try
         {
-            store.Save(new AppSettings { DarkTheme = true, ProtectedBotToken = SettingsStore.ProtectToken(dummy) });
+            store.Save(new AppSettings { DarkTheme = true, ProtectedBotToken = SettingsStore.ProtectToken(dummy), VolumePercent = 24 });
             var app = new App();
             app.InitializeComponent();
+            app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             var spotifyStore = new BadWolfAudioBot.Spotify.SettingsStore(Path.Combine(directory, "spotify-settings.json"));
             const string clientId = "0123456789abcdef0123456789abcdef";
             spotifyStore.Save(new BadWolfAudioBot.Spotify.ControllerSettings { ClientId = clientId, DarkTheme = false });
@@ -39,6 +40,9 @@ internal static class Program
             var level = Find<ProgressBar>(window, "LevelBar");
 
             Check(password.Password == dummy, "saved token loaded into password field");
+            Check(slider.Value == 24 && Find<TextBlock>(window, "VolumeText").Text == "24%",
+                "saved volume loaded into slider and label");
+            CheckSourceSelection();
             Check(ColorOf(window.Background) == Color.FromRgb(0x10, 0x17, 0x22), "saved dark theme loaded");
             Check(!Find<Button>(window, "StartButton").IsEnabled, "start disabled offline");
             Check(Find<Button>(window, "TestWindowAudioButton").IsEnabled ==
@@ -142,16 +146,70 @@ internal static class Program
             Check(ReferenceEquals(host.Content, spotify) && query.Text == "test query" && ReferenceEquals(browser, spotify.FindName("SpotifyBrowser")), "Spotify panel, browser and query retained across tabs");
             tabs.SelectedIndex = 0;
             ApplyLayout(window);
-            spotify.CloseAsync().GetAwaiter().GetResult();
+            CloseAndPump(window);
+            Check(store.Load().VolumePercent == 42 && SettingsStore.ReadToken(store.Load()) == dummy &&
+                !store.Load().DarkTheme, "closing saves final volume and preserves token and theme");
 
-            Find<Button>(window, "ForgetTokenButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Check(password.Password.Length == 0 && SettingsStore.ReadToken(store.Load()) is null, "forget removes saved token and clears field");
+            var reopened = new MainWindow(store, spotifyStore);
+            Check(Find<Slider>(reopened, "VolumeSlider").Value == 42 &&
+                Find<TextBlock>(reopened, "VolumeText").Text == "42%", "restart restores final volume");
+            Find<Slider>(reopened, "VolumeSlider").Value = 0;
+            Find<Button>(reopened, "ForgetTokenButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(Find<PasswordBox>(reopened, "TokenBox").Password.Length == 0 &&
+                SettingsStore.ReadToken(store.Load()) is null, "forget removes saved token and clears field");
+            CloseAndPump(reopened);
+            var muted = new MainWindow(store, spotifyStore);
+            Check(Find<Slider>(muted, "VolumeSlider").Value == 0 &&
+                Find<TextBlock>(muted, "VolumeText").Text == "0%", "restart restores muted volume");
+            CloseAndPump(muted);
+            app.Shutdown();
         }
         finally
         {
             Environment.SetEnvironmentVariable("DISCORD_BOT_TOKEN", environmentToken);
             if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         }
+    }
+
+    private static void CloseAndPump(MainWindow window)
+    {
+        bool closed = false;
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        timer.Tick += (_, _) => frame.Continue = false;
+        window.Closed += (_, _) => { closed = true; frame.Continue = false; };
+        try
+        {
+            timer.Start();
+            window.Close();
+            if (!closed) Dispatcher.PushFrame(frame);
+            Check(closed, "window closes after saving preferences");
+        }
+        finally { timer.Stop(); }
+    }
+
+    private static void CheckSourceSelection()
+    {
+        var started = DateTime.UnixEpoch.AddDays(1);
+        var other = new AudioSource("Another app", null, 20, (nint)200, started);
+        var sameProcessOtherWindow = new AudioSource("Another window of this app", null, 10, (nint)101, started);
+        var own = new AudioSource("BadWolfAudioBot", null, 10, (nint)100, started);
+        var sameTitle = new AudioSource("BadWolfAudioBot", null, 30, (nint)300, started);
+        var device = new AudioSource("Speakers", "endpoint-1");
+        AudioSource[] windows = [other, sameProcessOtherWindow, sameTitle, own];
+        Check(AudioSource.SelectAfterRefresh(windows, null, 10, (nint)100) == own,
+            "default selects exact main window of current instance");
+        Check(AudioSource.SelectAfterRefresh(windows, other, 10, (nint)100) == other,
+            "refresh preserves manually selected window");
+        Check(AudioSource.SelectAfterRefresh(windows, other with { ProcessStartedUtc = DateTime.UnixEpoch }, 10, (nint)100) == own,
+            "stale window identity falls back to own window");
+        Check(AudioSource.SelectAfterRefresh(windows, device, 10, (nint)100) == own,
+            "switching to window mode defaults to own window");
+        Check(AudioSource.SelectAfterRefresh([other, sameProcessOtherWindow, sameTitle], null, 10, (nint)100) is null,
+            "no unrelated window automatically selected");
+        Check(AudioSource.SelectAfterRefresh([device], own, 10, (nint)100) is null &&
+            AudioSource.SelectAfterRefresh([device], device, 10, (nint)100) == device,
+            "output device mode does not auto-select a new endpoint");
     }
 
     // Real WebView2 navigation regression, independent of Spotify, Discord and

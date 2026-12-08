@@ -12,8 +12,18 @@ internal static class SettingsStoreTests
         var store = new SettingsStore(path);
         try
         {
-            Check(!store.Load().DarkTheme && store.Load().ProtectedBotToken is null, "default settings");
-            store.Save(new AppSettings { DarkTheme = true });
+            Check(!store.Load().DarkTheme && store.Load().ProtectedBotToken is null &&
+                store.Load().VolumePercent == 100, "default settings");
+            File.WriteAllText(path, """{"DarkTheme":true}""");
+            Check(store.Load().VolumePercent == 100, "legacy settings keep default volume");
+            store.Save(new AppSettings { VolumePercent = -5 });
+            Check(store.Load().VolumePercent == 0, "negative volume clamped");
+            store.Save(new AppSettings { VolumePercent = 120 });
+            Check(store.Load().VolumePercent == 100, "excessive volume clamped");
+            store.Save(new AppSettings { VolumePercent = 0 });
+            Check(store.Load().VolumePercent == 0, "muted volume persists");
+            store.Save(new AppSettings { DarkTheme = true, VolumePercent = 23.75 });
+            Check(store.Load().VolumePercent == 23.75, "fractional volume persists");
             Check(store.Load().DarkTheme, "dark theme persists");
             if (OperatingSystem.IsWindows())
             {
@@ -30,6 +40,7 @@ internal static class SettingsStoreTests
                 Check(rejected, "invalid encrypted token rejected");
                 store.Save(store.Load() with { ProtectedBotToken = null });
                 Check(SettingsStore.ReadToken(store.Load()) is null, "forget token");
+                Check(store.Load().VolumePercent == 23.75, "token and theme changes preserve volume");
             }
             Check(Directory.GetFiles(directory).SequenceEqual(new[] { path }), "no temporary settings files left");
             File.WriteAllText(path, "{invalid");

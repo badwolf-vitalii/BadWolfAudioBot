@@ -48,6 +48,20 @@ internal sealed record AudioSource(string Label, string? DeviceId, int ProcessId
             (CaptureRootId == 0 || IsSameProcess(CaptureRootId, CaptureRootStartedUtc));
     }
 
+    // Retain a still-available explicit selection. Otherwise prefer the exact
+    // main window of this instance, never another window with a similar title.
+    internal static AudioSource? SelectAfterRefresh(IReadOnlyList<AudioSource> sources,
+        AudioSource? previous, int ownProcessId, nint ownWindow)
+    {
+        var retained = sources.FirstOrDefault(x => previous is not null &&
+            x.IsDevice == previous.IsDevice &&
+            (x.IsDevice ? x.DeviceId == previous.DeviceId :
+                x.Window == previous.Window && x.ProcessId == previous.ProcessId &&
+                x.ProcessStartedUtc == previous.ProcessStartedUtc));
+        return retained ?? sources.FirstOrDefault(x => !x.IsDevice && ownWindow != 0 &&
+            x.Window == ownWindow && x.ProcessId == ownProcessId);
+    }
+
     public static List<AudioSource> Devices()
     {
         using var enumerator = new MMDeviceEnumerator();
