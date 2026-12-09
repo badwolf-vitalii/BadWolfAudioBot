@@ -8,7 +8,7 @@
             <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}"/>
         </DataTemplate>
     </UserControl.Resources>
-    <Grid Margin="12,10">
+    <Grid x:Name="PlayerLayout" Margin="12,10" SizeChanged="PlayerLayout_SizeChanged">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -16,7 +16,7 @@
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <Border Style="{StaticResource CardStyle}" Padding="10" Margin="0,0,0,7">
+        <Border x:Name="SearchCard" Style="{StaticResource CardStyle}" Padding="10" Margin="0,0,0,7">
             <StackPanel>
                 <DockPanel>
                     <Button x:Name="PlayButton" DockPanel.Dock="Right" Content="Play first result" Style="{StaticResource PrimaryButtonStyle}"
@@ -28,6 +28,12 @@
                 <DockPanel Margin="0,5,0,0">
                     <TextBlock x:Name="BrowserStatus" Text="Web player not loaded" Style="{StaticResource HintStyle}" VerticalAlignment="Center"/>
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button x:Name="ZoomOutButton" Content="−" Click="ZoomOut_Click" MinWidth="25" Padding="5,3"
+                                MinHeight="26" Margin="0,0,3,0" ToolTip="Zoom out (manual)" AutomationProperties.Name="Zoom out Spotify Web Player"/>
+                        <Button x:Name="ZoomInButton" Content="+" Click="ZoomIn_Click" MinWidth="25" Padding="5,3"
+                                MinHeight="26" Margin="0,0,3,0" ToolTip="Zoom in (manual)" AutomationProperties.Name="Zoom in Spotify Web Player"/>
+                        <Button x:Name="FitButton" Content="Auto fit" Click="Fit_Click" Padding="7,3" MinHeight="26" Margin="0,0,5,0"
+                                ToolTip="Automatically fit Spotify to the available space" AutomationProperties.Name="Auto fit Spotify Web Player"/>
                         <Button Content="Home" Click="OpenSpotify_Click" Padding="8,3" MinHeight="26" Margin="0,0,5,0" ToolTip="Open Spotify inside this window"/>
                         <Button Content="Reload" Click="ReloadBrowser_Click" Padding="8,3" MinHeight="26" Margin="0"/>
                     </StackPanel>
@@ -35,7 +41,7 @@
             </StackPanel>
         </Border>
         <Expander x:Name="ApiSettings" Grid.Row="2" Header="Spotify API settings" Foreground="{DynamicResource InkBrush}" Margin="0,0,0,7">
-            <ScrollViewer MaxHeight="160" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <ScrollViewer x:Name="ApiSettingsScroll" MaxHeight="160" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <Grid x:Name="ApiSettingsColumns" Margin="0,6,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="3*"/>
@@ -104,7 +110,8 @@
             </StackPanel>
         </Border>
         <Border Grid.Row="3" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
-            <wv2:WebView2 x:Name="SpotifyBrowser" AutomationProperties.Name="Embedded Spotify Web Player"/>
+            <wv2:WebView2 x:Name="SpotifyBrowser" AutomationProperties.Name="Embedded Spotify Web Player"
+                          SizeChanged="SpotifyBrowser_SizeChanged" IsVisibleChanged="SpotifyBrowser_IsVisibleChanged"/>
         </Border>
         <TextBlock Grid.Row="4" x:Name="StatusText" Text="Sign in to the embedded player. Connect the API for play-first-result controls."
                    Style="{StaticResource HintStyle}" Margin="0,6,0,0" TextWrapping="Wrap"/>

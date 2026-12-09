@@ -198,11 +198,21 @@ internal static class Program
             Check(browser.CreationProperties.UserDataFolder ==
                 BadWolfAudioBot.Spotify.SpotifyPanel.BrowserProfilePath, "persistent embedded browser profile");
             Check(browser.Source is null, "browser initializes only on a loaded window");
+            Check(query.IsEnabled && !((Button)spotify.FindName("PlayButton")).IsEnabled,
+                "search remains editable without API authorization but execution is disabled");
+            Check(BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(1200, 800) == 1 &&
+                BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(1920, 384) == 0.60 &&
+                BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(480, 800) == 0.50 &&
+                BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(100, 100) == 0.25 &&
+                BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(0, 0) == 1,
+                "automatic web player zoom respects width, height, normal and minimum scale");
             var connectDevices = (ComboBox)spotify.FindName("DeviceBox");
             var oldEdge = new BadWolfAudioBot.Spotify.SpotifyDevice("old-edge", "Web Player (Microsoft Edge)", true, "computer");
             connectDevices.ItemsSource = new[] { oldEdge };
             connectDevices.SelectedItem = oldEdge;
             spotify.BeginBrowserNavigation(1);
+            Check(query.IsEnabled && !((Button)spotify.FindName("PlayButton")).IsEnabled,
+                "navigation leaves search editor enabled and blocks playback");
             Check(connectDevices.SelectedItem is null && connectDevices.Items.Count == 0,
                 "top-level browser navigation clears cached Connect ID");
             spotify.BeginBrowserNavigation(2);
@@ -667,6 +677,80 @@ internal static class Program
                 "dispatcher remains responsive after switching tabs");
             Check(handler.Tokens == 1 && handler.Devices == 2 && handler.Playback == 1 && handler.Profiles == 1,
                 "switching tabs does not trigger duplicate refresh");
+
+            // Verify on a real WebView2 HWND, without contacting Spotify.
+            tabs.SelectedIndex = 1;
+            window.UpdateLayout();
+            var query = (TextBox)spotify.FindName("SearchBox");
+            var play = (Button)spotify.FindName("PlayButton");
+            var fit = (Button)spotify.FindName("FitButton");
+            var zoomOut = (Button)spotify.FindName("ZoomOutButton");
+            window.Width = 800;
+            window.Height = 560;
+            window.UpdateLayout();
+            PumpUntil(() => Math.Abs(browser.ZoomFactor -
+                    BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(browser.ActualWidth, browser.ActualHeight)) < 0.02,
+                TimeSpan.FromSeconds(5), "real browser follows available viewport");
+            double smallZoom = browser.ZoomFactor;
+            Check(smallZoom < 1, "short window automatically zooms out");
+            window.Height = 780;
+            window.UpdateLayout();
+            PumpUntil(() => browser.ZoomFactor > smallZoom + 0.05,
+                TimeSpan.FromSeconds(5), "enlarging the window increases web zoom");
+            zoomOut.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            double manualZoom = browser.ZoomFactor;
+            window.Height = 650;
+            window.UpdateLayout();
+            Check(Math.Abs(browser.ZoomFactor - manualZoom) < 0.02, "manual zoom survives window resize");
+            fit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => Math.Abs(browser.ZoomFactor -
+                    BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(browser.ActualWidth, browser.ActualHeight)) < 0.02,
+                TimeSpan.FromSeconds(5), "Fit restores responsive web zoom");
+            var settingsExpander = (Expander)spotify.FindName("ApiSettings");
+            settingsExpander.IsExpanded = true;
+            window.UpdateLayout();
+            PumpUntil(() => Math.Abs(browser.ZoomFactor -
+                    BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(browser.ActualWidth, browser.ActualHeight)) < 0.02,
+                TimeSpan.FromSeconds(5), "expanding settings refits the web player");
+            Check(browser.ActualHeight > 0, "expanded API settings retain browser space");
+            settingsExpander.IsExpanded = false;
+            window.UpdateLayout();
+
+            // Simulate the periodic read-only presence monitor while editing.
+            window.Activate();
+            query.Text = "draft search";
+            query.Focus();
+            query.Select(2, 4);
+            bool hadKeyboardFocus = query.IsKeyboardFocused;
+            int writesBeforeFocusTest = handler.Writes;
+            bool observedBusy = false;
+            handler.OnPlayback = () =>
+            {
+                observedBusy = true;
+                Check(query.IsEnabled && !play.IsEnabled, "presence read leaves editor enabled, not execution");
+                Check(!hadKeyboardFocus || query.IsKeyboardFocused, "presence read does not steal keyboard focus");
+                Check(query.SelectionStart == 2 && query.SelectionLength == 4, "presence read preserves selection");
+                query.Text = "draft search continued";
+                Check(!play.IsEnabled, "editing during presence read does not enable execution");
+                Check(spotify.SearchAndPlayAsync().IsCompleted, "Enter-equivalent command is blocked during background read");
+            };
+            var read = spotify.ReadPlaybackForPresenceAsync(default);
+            PumpUntil(() => read.IsCompleted, TimeSpan.FromSeconds(10), "presence read finishes");
+            read.GetAwaiter().GetResult();
+            handler.OnPlayback = null;
+            Check(observedBusy && query.IsEnabled && play.IsEnabled && handler.Writes == writesBeforeFocusTest &&
+                query.Text == "draft search continued" && (!hadKeyboardFocus || query.IsKeyboardFocused),
+                "typing and focus survive a background API read without starting playback");
+            spotify.BeginBrowserNavigation(100000);
+            Check(query.IsEnabled && !play.IsEnabled && spotify.SearchAndPlayAsync().IsCompleted &&
+                (!hadKeyboardFocus || query.IsKeyboardFocused), "navigation does not remove search focus or permit playback");
+            // Complete the simulated navigation and allow its normal refresh
+            // to restore the device before the remaining integration cases.
+            Check(spotify.CompleteBrowserNavigation(100000, true), "simulated navigation completed");
+            PumpUntil(() => devices.SelectedItem is BadWolfAudioBot.Spotify.SpotifyDevice && refresh.IsEnabled,
+                TimeSpan.FromSeconds(10), "device restored after navigation");
+            tabs.SelectedIndex = 0;
+            window.UpdateLayout();
 
             ulong requestId = 100;
             ChatPlaybackReply? lastReply = null;

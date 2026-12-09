@@ -11,6 +11,8 @@ The Spotify tab in BadWolfAudioBot hosts the official Spotify Web Player in Micr
 3. Ensure the application owner has Spotify Premium and your account is allowed to use the application.
 4. Open src/BadWolfAudioBot.sln in Visual Studio 2022 and run BadWolfAudioBot. Select the **Spotify** tab.
 5. Sign in to Spotify in the embedded Web Player. The browser profile is saved across restarts. Web Player compatibility depends on the installed WebView2 Runtime and Spotify's protected-media support.
+
+The search box stays editable during asynchronous API requests and navigation; Play/Enter remain gated by readiness. The embedded web player automatically adjusts its zoom to the available viewport. Use minus/plus for manual zoom or Fit to restore automatic fitting.
 6. For search-and-play via the API, expand **Spotify API settings**, paste your Client ID in the left column and click **Connect Spotify**. Authorize in the default browser. A Client Secret is not needed.
 7. Start playback in the embedded player to make it available as a Spotify Connect device, then refresh the device list in the right column. If the embedded player appears, select it. Enter a song, artist or direct Spotify track link/URI and press Enter (or Play first result). You can also use Spotify's own controls directly in the embedded page.
 
