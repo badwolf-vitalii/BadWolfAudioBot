@@ -92,11 +92,13 @@ The source and local output must be distinct; same-endpoint monitoring is reject
 
 ## Discord playback commands
 
-Enable **Allow Spotify playback commands from Discord** in the Audio relay tab after connecting the bot. Commands are registered in the selected server; the Discord installation must include the `applications.commands` scope (the ordinary bot installation normally includes it). If registration fails, check the bot installation and refresh the server list. No Message Content Intent is required.
+Enable **Allow playback, library and volume commands from Discord** in the Audio relay tab after connecting the bot. Commands are registered in the selected server; the Discord installation must include the `applications.commands` scope (the ordinary bot installation normally includes it). If registration fails, check the bot installation and refresh the server list. No Message Content Intent is required.
 
 | Command | Action |
 | --- | --- |
 | `/play song:Artist - Title` | Search for and request the first matching track |
+| `/play song:https://open.spotify.com/track/<id>` | Request the exact linked track; Spotify track URIs also accepted |
+| `/like` | Save the current track on the selected Connect device to the authorized Spotify account's Liked Songs |
 | `/stop` | Stop playback by pausing; keep the voice connection |
 | `/pause` | Pause playback |
 | `/resume` | Resume playback |
@@ -107,7 +109,7 @@ Enable **Allow Spotify playback commands from Discord** in the Audio relay tab a
 | `/volumeup` | Increase stream volume by 10 percentage points |
 | `/volumedown` | Decrease stream volume by 10 percentage points |
 
-The desktop app must be running and streaming; Spotify playback commands also require Spotify authorization and a Connect device selected. Volume commands use the live relay slider, do not require Spotify authorization and never change local monitoring volume. Only members of the selected server who are in the bot's current live voice channel may control playback. Permission is off by default for each app launch, and can be revoked while streaming. The commands reuse the desktop playback controller, including device-ID recovery; they do not start a relay, join another channel, change the selected audio source or bypass media protections. Responses are private to the invoker. Spotify has no separate Stop endpoint, so Stop and Pause have the same playback effect. Only use playback and audio sharing where authorized.
+The desktop app must be running and streaming; Spotify playback commands also require Spotify authorization and a Connect device selected. Volume commands use the live relay slider, do not require Spotify authorization and never change local monitoring volume. Only members of the selected server who are in the bot's current live voice channel may control playback. Permission is off for new installations and is remembered after explicit opt-in; it can be revoked while streaming. This permission includes saving songs to the controller account's library, so enable it only for trusted participants. Server/channel IDs are saved and restored on bot connection; unavailable saved selections are not replaced with another server or channel. Forgetting the bot token clears saved Discord selections and chat permission. Connecting the bot and starting a stream still require explicit user actions. The commands reuse the desktop playback controller, including device-ID recovery; they do not start a relay, join another channel, change the selected audio source or bypass media protections. Responses are private to the invoker. Spotify has no separate Stop endpoint, so Stop and Pause have the same playback effect. Only use playback and audio sharing where authorized. Existing Spotify authorizations need one renewed consent for `user-library-modify`: Forget account, then Connect Spotify with the same Client ID and account. `/like` reads actual playback state, verifies the selected device and saves the current catalog track via `PUT /me/library`; it does not toggle or remove saved songs. Track links use the official track API and exact URI, not a search; album/playlist, shortened and unrelated links are rejected. The desktop search field accepts the same direct links.
 
 ## Application icon
 

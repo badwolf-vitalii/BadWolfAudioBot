@@ -23,7 +23,7 @@
                             Click="Play_Click" MinHeight="34" Margin="8,0,0,0"/>
                     <TextBox x:Name="SearchBox" MinHeight="34" MaxLength="500" KeyDown="Search_KeyDown"
                              TextChanged="Search_Changed" AutomationProperties.Name="Search tracks"
-                             ToolTip="Enter a song or artist. Authorize the API and choose a device to play the first result."/>
+                             ToolTip="Enter a song, artist, direct Spotify track link or track URI. Authorize the API and choose a device."/>
                 </DockPanel>
                 <DockPanel Margin="0,5,0,0">
                     <TextBlock x:Name="BrowserStatus" Text="Web player not loaded" Style="{StaticResource HintStyle}" VerticalAlignment="Center"/>

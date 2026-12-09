@@ -20,6 +20,7 @@ string auth = SpotifyOAuth.BuildAuthorizeUrl("test-client", verifier, "test-stat
 Check(auth.Contains("code_challenge=" + challenge) && auth.Contains("code_challenge_method=S256") &&
       auth.Contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8765%2Fcallback") &&
       !auth.Contains("client_secret") && !auth.Contains(verifier), "authorization URL contains only public PKCE challenge");
+Check(auth.Contains("user-library-modify"), "OAuth requests library write permission");
 Check(SpotifyOAuth.ParseCallback("GET /callback?code=abc%2Bdef&state=state HTTP/1.1", "state")?["code"] == "abc+def", "callback decodes code");
 Check(SpotifyOAuth.ParseCallback("GET /callback?code=abc&state=wrong HTTP/1.1", "state") is null, "reject wrong OAuth state");
 Check(SpotifyOAuth.ParseCallback("GET /callback?code=abc&state=state&state=other HTTP/1.1", "state") is null, "reject duplicate callback fields");
@@ -87,6 +88,62 @@ handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/search?type=track&limit=
     Reply(HttpStatusCode.OK, """{"tracks":{"items":[{"uri":"spotify:track:unavailable","name":"Unavailable","is_playable":false}]}}"""));
 try { await api.SearchFirstAsync("Unavailable", default); throw new Exception("Unplayable result accepted"); }
 catch (SpotifyException ex) { Check(ex.Message.Contains("not playable"), "unplayable first result rejected"); }
+
+// Use synthetic IDs and fake HTTP responses; do not contact Spotify.
+const string linkedId = "0123456789ABCDEFGHIJKL";
+const string linkedUri = "spotify:track:" + linkedId;
+const string linkedUrl = "https://open.spotify.com/track/" + linkedId;
+Check(SpotifyTrackLink.TryGetTrackId(linkedUrl + "?si=example", out var fromLink) && fromLink == linkedId &&
+    SpotifyTrackLink.TryGetTrackId("https://open.spotify.com/intl-it/track/" + linkedId, out var fromIntl) && fromIntl == linkedId &&
+    SpotifyTrackLink.TryGetTrackId(linkedUri, out var fromUri) && fromUri == linkedId &&
+    SpotifyTrackLink.TryGetTrackId("open.spotify.com/track/" + linkedId, out var fromBare) && fromBare == linkedId,
+    "direct Spotify links and URIs resolve the exact track ID");
+foreach (string invalidLink in new[] {
+    "https://example.invalid/track/" + linkedId,
+    "https://open.spotify.com.example.invalid/track/" + linkedId,
+    "https://open.spotify.com/album/" + linkedId,
+    "https://open.spotify.com/track/short",
+    "https://spotify.link/example",
+    "spotify:playlist:" + linkedId })
+{
+    try { await api.ResolveTrackAsync(invalidLink, default); throw new Exception("Invalid link accepted"); }
+    catch (SpotifyException ex) { Check(ex.Message.Contains("direct Spotify track link"), "reject unsupported link without network access"); }
+}
+handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/tracks/" + linkedId, (r,b) =>
+    Reply(HttpStatusCode.OK, """{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Linked track","artists":[{"name":"Artist"}]}"""));
+var linkedTrack = await api.ResolveTrackAsync(linkedUrl + "?si=example", default);
+Check(linkedTrack?.Uri == linkedUri && linkedTrack.Label == "Linked track — Artist", "link uses track endpoint, not search");
+handler.Add(HttpMethod.Put, "https://api.spotify.com/v1/me/player/play?device_id=device1", (r,b) =>
+{
+    using var json = JsonDocument.Parse(b);
+    Check(json.RootElement.GetProperty("uris")[0].GetString() == linkedUri, "play exact linked URI");
+    return Reply(HttpStatusCode.NoContent);
+});
+await api.PlayAsync(linkedTrack!, "device1", default);
+handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/tracks/" + linkedId, (r,b) => Reply(HttpStatusCode.NotFound));
+try { await api.ResolveTrackAsync(linkedUri, default); throw new Exception("Missing track accepted"); }
+catch (SpotifyException ex) { Check(ex.Message.Contains("track was not found"), "missing link gives track error"); }
+handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player", (r,b) =>
+    Reply(HttpStatusCode.OK, """{"is_playing":true,"device":{"id":"device1"},"item":{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Current track"}}"""));
+var playing = await api.GetPlaybackAsync(default, "device1");
+Check(playing.Track?.Uri == linkedUri, "read actual current track on selected device");
+string libraryUrl = "https://api.spotify.com/v1/me/library?uris=" + Uri.EscapeDataString(linkedUri);
+handler.Add(HttpMethod.Put, libraryUrl, (r,b) =>
+{
+    Check(b == "", "library URI is supplied as query parameter");
+    return Reply(HttpStatusCode.OK);
+});
+await api.SaveTrackAsync(playing.Track!, default);
+handler.Add(HttpMethod.Put, libraryUrl, (r,b) => Reply(HttpStatusCode.Forbidden));
+try { await api.SaveTrackAsync(playing.Track!, default); throw new Exception("Missing permission accepted"); }
+catch (SpotifyException ex) { Check(ex.Message.Contains("user-library-modify"), "library permission error asks for reauthorization"); }
+handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player", (r,b) =>
+    Reply(HttpStatusCode.OK, """{"is_playing":true,"device":{"id":"other-device"},"item":{"uri":"spotify:track:0123456789ABCDEFGHIJKL"}}"""));
+try { await api.GetPlaybackAsync(default, "device1"); throw new Exception("Wrong device accepted"); }
+catch (SpotifyException ex) { Check(ex.Message.Contains("another Spotify Connect device"), "do not like track from another device"); }
+handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player", (r,b) => Reply(HttpStatusCode.NoContent));
+Check((await api.GetPlaybackAsync(default, "device1")).Track is null, "no current track is safe");
+Check(handler.Remaining == 0, "link and library requests use expected endpoints only");
 
 var restored = new SpotifyApi(http, "test-client", saved, token => saved = token, diagnosticMessages.Add);
 handler.Add(HttpMethod.Post, "https://accounts.spotify.com/api/token", (r,b) =>
@@ -198,11 +255,14 @@ if (OperatingSystem.IsWindows())
         string path = Path.Combine(dir, "settings.json");
         var store = new SettingsStore(path);
         string fake = "not-a-real-spotify-token-" + Guid.NewGuid().ToString("N");
-        store.Save(new ControllerSettings { ClientId = "test-client", ProtectedRefreshToken = SettingsStore.Protect(fake), DarkTheme = true });
+        store.Save(new ControllerSettings { ClientId = "test-client", ProtectedRefreshToken = SettingsStore.Protect(fake), DarkTheme = true,
+            PreferredDeviceId = "old-edge", PreferredDeviceName = "Web Player (Microsoft Edge)", PreferredDeviceType = "computer" });
         Check(!File.ReadAllText(path).Contains(fake, StringComparison.Ordinal), "refresh token encrypted at rest");
         var loaded = store.Load();
         Check(SettingsStore.Unprotect(loaded.ProtectedRefreshToken) == fake && loaded.DarkTheme, "restore DPAPI credential and theme");
-        store.Save(loaded with { ProtectedRefreshToken = null });
+        Check(loaded.PreferredDeviceId == "old-edge" && loaded.PreferredDeviceName == "Web Player (Microsoft Edge)" &&
+            loaded.PreferredDeviceType == "computer", "remember Connect device identity");
+        store.Save(loaded with { ProtectedRefreshToken = null, PreferredDeviceId = null, PreferredDeviceName = null, PreferredDeviceType = null });
         Check(SettingsStore.Unprotect(store.Load().ProtectedRefreshToken) is null, "forget saved Spotify credential");
     }
     finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }

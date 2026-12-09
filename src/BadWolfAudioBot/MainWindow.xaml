@@ -135,13 +135,13 @@
                                             Click="RefreshChannels_Click" ToolTip="Refresh servers and voice channels" AutomationProperties.Name="Refresh servers and voice channels">
                                         <Path Style="{StaticResource RefreshIconStyle}"/>
                                     </Button>
-                                    <ComboBox x:Name="ChannelBox" ItemTemplate="{StaticResource NameTemplate}" MinHeight="34" AutomationProperties.Name="Voice channel"/>
+                                    <ComboBox x:Name="ChannelBox" ItemTemplate="{StaticResource NameTemplate}" MinHeight="34" SelectionChanged="Channel_Changed" AutomationProperties.Name="Voice channel"/>
                                 </DockPanel>
                             </StackPanel>
                         </Grid>
-                        <CheckBox x:Name="DiscordCommandsEnabled" Content="Allow Spotify playback commands from Discord"
+                        <CheckBox x:Name="DiscordCommandsEnabled" Content="Allow playback, library and volume commands from Discord"
                                   IsChecked="False" Margin="0,10,0,4"
-                                  ToolTip="Allow members in the bot's active voice channel to control the selected Spotify device."/>
+                                  ToolTip="Allow members in the bot's active voice channel to control playback, save the current track to this Spotify account and change stream volume."/>
                         <TextBlock x:Name="DiscordCommandsStatus" Text="Connect the bot to register playback and stream-volume commands."
                                    Style="{StaticResource HintStyle}" TextWrapping="Wrap"/>
                     </StackPanel>

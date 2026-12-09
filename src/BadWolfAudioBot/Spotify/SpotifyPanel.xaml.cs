@@ -59,7 +59,13 @@ public partial class SpotifyPanel : UserControl
         {
             string? refresh = SettingsStore.Unprotect(settings.ProtectedRefreshToken);
             if (!string.IsNullOrEmpty(refresh) && IsClientId(ClientIdBox.Text))
+            {
                 api = CreateApi(ClientIdBox.Text, refresh);
+                if (!string.IsNullOrWhiteSpace(settings.PreferredDeviceId) &&
+                    !string.IsNullOrWhiteSpace(settings.PreferredDeviceName))
+                    preferredDevice = new SpotifyDevice(settings.PreferredDeviceId, settings.PreferredDeviceName,
+                        false, settings.PreferredDeviceType);
+            }
         }
         catch (Exception ex) when (IsSettingsError(ex))
         {
@@ -74,7 +80,10 @@ public partial class SpotifyPanel : UserControl
             Save(settings with
             {
                 ClientId = clientId,
-                ProtectedRefreshToken = token is null ? null : SettingsStore.Protect(token)
+                ProtectedRefreshToken = token is null ? null : SettingsStore.Protect(token),
+                PreferredDeviceId = token is null ? null : settings.PreferredDeviceId,
+                PreferredDeviceName = token is null ? null : settings.PreferredDeviceName,
+                PreferredDeviceType = token is null ? null : settings.PreferredDeviceType
             });
         }, message => DiagnosticLog.Write("Spotify API", message));
 
@@ -189,7 +198,11 @@ public partial class SpotifyPanel : UserControl
         try
         {
             if (api is not null) api.Forget();
-            else Save(settings with { ProtectedRefreshToken = null });
+            else Save(settings with
+            {
+                ProtectedRefreshToken = null, PreferredDeviceId = null,
+                PreferredDeviceName = null, PreferredDeviceType = null
+            });
             api = null;
             preferredDevice = null;
             automaticRefreshPending = false;
@@ -489,8 +502,8 @@ public partial class SpotifyPanel : UserControl
         long generation = deviceGeneration;
         var device = await GetCommandDeviceAsync(current, generation, ct);
         CheckPlaybackAllowed(allowed, ct);
-        StatusText.Text = "Searching Spotify…";
-        var track = await current.SearchFirstAsync(query, ct);
+        StatusText.Text = "Resolving Spotify track…";
+        var track = await current.ResolveTrackAsync(query, ct);
         if (track is null)
         {
             StatusText.Text = "No tracks found.";
@@ -551,6 +564,28 @@ public partial class SpotifyPanel : UserControl
                     var track = await SearchAndPlayCoreAsync(request.Song!.Trim(), ct, allowed);
                     result = track is null ? "No tracks found." : "Playback requested: " + track.Label;
                 }
+                else if (request.Action == ChatPlaybackAction.Like)
+                {
+                    CheckPlaybackAllowed(allowed, ct);
+                    var current = api ?? throw new SpotifyException("Connect Spotify first.");
+                    long generation = deviceGeneration;
+                    var device = await GetCommandDeviceAsync(current, generation, ct);
+                    CheckPlaybackAllowed(allowed, ct);
+                    // Fetch the actual current track instead of trusting the last search or UI label.
+                    var playback = await current.GetPlaybackAsync(ct, device.Id);
+                    EnsureDeviceGeneration(generation);
+                    CheckPlaybackAllowed(allowed, ct);
+                    if (playback.Track is null)
+                    {
+                        result = "No current Spotify track to save.";
+                    }
+                    else
+                    {
+                        await current.SaveTrackAsync(playback.Track, ct);
+                        result = "Saved to Liked Songs: " + playback.Track.Label;
+                        StatusText.Text = result;
+                    }
+                }
                 else
                 {
                     var command = request.Action switch
@@ -587,6 +622,17 @@ public partial class SpotifyPanel : UserControl
         try { await operation; }
         finally
         {
+            if (api?.HasSession == true && preferredDevice is { } device)
+            {
+                var next = settings with
+                {
+                    PreferredDeviceId = device.Id,
+                    PreferredDeviceName = device.Name,
+                    PreferredDeviceType = device.Type
+                };
+                try { if (next != settings) Save(next); }
+                catch (SpotifyException ex) { DiagnosticLog.Write("Spotify API", ex.Message); }
+            }
             // Do not wait on browser creation if the window closes before its HWND is ready.
             SpotifyBrowser.Dispose();
             http.Dispose();

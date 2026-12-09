@@ -11,6 +11,9 @@ internal sealed record ControllerSettings
     public string ClientId { get; init; } = "";
     public string? ProtectedRefreshToken { get; init; }
     public bool DarkTheme { get; init; }
+    public string? PreferredDeviceId { get; init; }
+    public string? PreferredDeviceName { get; init; }
+    public string? PreferredDeviceType { get; init; }
 }
 
 internal sealed class SettingsStore

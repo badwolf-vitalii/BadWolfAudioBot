@@ -26,7 +26,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer meter = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private Task operation = Task.CompletedTask;
     private bool busy, streaming, closing, allowClose;
-    private ulong? activeChannelId;
+    private ulong? activeChannelId, preferredServerId, preferredChannelId;
+    private bool updatingDiscordSelections;
     private string? preferredCaptureDeviceId, preferredLocalOutputId;
 
     private TextBlock VersionText => (TextBlock)MainTabs.Template.FindName("VersionText", MainTabs);
@@ -71,6 +72,9 @@ public partial class MainWindow : Window
         ApplyTheme(settings.DarkTheme);
         VolumeSlider.Value = settings.VolumePercent;
         VolumeText.Text = $"{VolumeSlider.Value:0}%";
+        preferredServerId = settings.DiscordServerId;
+        preferredChannelId = settings.DiscordVoiceChannelId;
+        DiscordCommandsEnabled.IsChecked = settings.DiscordCommandsEnabled;
         preferredCaptureDeviceId = settings.CaptureDeviceId;
         preferredLocalOutputId = settings.LocalOutputDeviceId;
         LocalVolumeSlider.Value = settings.LocalVolumePercent;
@@ -144,11 +148,17 @@ public partial class MainWindow : Window
     private void ForgetToken_Click(object sender, RoutedEventArgs e)
     {
         if (busy || client is not null || streamStop is not null || closing) return;
-        if (!TrySaveSettings(settings with { DarkTheme = darkTheme, ProtectedBotToken = null }))
+        if (!TrySaveSettings(settings with
+        {
+            DarkTheme = darkTheme, ProtectedBotToken = null, DiscordServerId = null,
+            DiscordVoiceChannelId = null, DiscordCommandsEnabled = false
+        }))
         {
             StatusText.Text = "Could not remove the saved token.";
             return;
         }
+        preferredServerId = preferredChannelId = null;
+        DiscordCommandsEnabled.IsChecked = false;
         TokenBox.Clear();
         UpdateTokenHint();
         StatusText.Text = "Saved bot token removed.";
@@ -335,8 +345,13 @@ public partial class MainWindow : Window
         playbackCommands?.Dispose();
         playbackCommands = null;
         DiscordCommandsStatus.Text = "Connect the bot to register slash commands.";
-        ServerBox.ItemsSource = null;
-        ChannelBox.ItemsSource = null;
+        updatingDiscordSelections = true;
+        try
+        {
+            ServerBox.ItemsSource = null;
+            ChannelBox.ItemsSource = null;
+        }
+        finally { updatingDiscordSelections = false; }
         if (socket is null) return;
         try { await socket.StopAsync(); }
         finally
@@ -348,11 +363,19 @@ public partial class MainWindow : Window
 
     private void RefreshServers()
     {
-        ulong? selected = (ServerBox.SelectedItem as SocketGuild)?.Id;
         var guilds = client?.Guilds.OrderBy(g => g.Name).ToList() ?? [];
-        ServerBox.ItemsSource = guilds;
-        ServerBox.SelectedItem = guilds.FirstOrDefault(g => g.Id == selected) ?? guilds.FirstOrDefault();
-        RefreshChannels();
+        updatingDiscordSelections = true;
+        try
+        {
+            ServerBox.ItemsSource = guilds;
+            ServerBox.SelectedItem = preferredServerId.HasValue
+                ? guilds.FirstOrDefault(g => g.Id == preferredServerId)
+                : guilds.FirstOrDefault();
+            if (ServerBox.SelectedItem is SocketGuild guild)
+                preferredServerId = guild.Id;
+            RefreshChannels();
+        }
+        finally { updatingDiscordSelections = false; }
         _ = RegisterPlaybackCommandsAsync();
     }
 
@@ -368,7 +391,7 @@ public partial class MainWindow : Window
         {
             await commands.EnsureRegisteredAsync(guild);
             if (IsCurrent())
-                DiscordCommandsStatus.Text = "Commands ready: /play, /stop, /pause, /resume, /next, /prev, /volume, /volumeup, /volumedown. Enable above and join the bot's live voice channel.";
+                DiscordCommandsStatus.Text = "Commands ready: /play, /like, /stop, /pause, /resume, /next, /prev, /volume, /volumeup, /volumedown. Enable above and join the bot's live voice channel.";
         }
         catch (Exception ex)
         {
@@ -414,21 +437,43 @@ public partial class MainWindow : Window
 
     private void RefreshChannels()
     {
-        ulong? selected = (ChannelBox.SelectedItem as SocketVoiceChannel)?.Id;
         var guild = ServerBox.SelectedItem as SocketGuild;
         var channels = guild?.VoiceChannels.Where(c => c is not SocketStageChannel).OrderBy(c => c.Position).ToList() ?? [];
-        ChannelBox.ItemsSource = channels;
-        ChannelBox.SelectedItem = channels.FirstOrDefault(c => c.Id == selected);
+        bool wasUpdating = updatingDiscordSelections;
+        updatingDiscordSelections = true;
+        try
+        {
+            ChannelBox.ItemsSource = channels;
+            ChannelBox.SelectedItem = channels.FirstOrDefault(c => c.Id == preferredChannelId);
+        }
+        finally { updatingDiscordSelections = wasUpdating; }
     }
 
     private void Server_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (IsLoaded && ChannelBox is not null)
+        if (!updatingDiscordSelections && IsLoaded && ChannelBox is not null &&
+            ServerBox.SelectedItem is SocketGuild guild)
         {
+            if (preferredServerId != guild.Id)
+            {
+                preferredServerId = guild.Id;
+                preferredChannelId = null;
+            }
             RefreshChannels();
             _ = RegisterPlaybackCommandsAsync();
         }
     }
+
+    private void Channel_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!updatingDiscordSelections && ChannelBox?.SelectedItem is SocketVoiceChannel channel &&
+            ServerBox.SelectedItem is SocketGuild guild && channel.Guild.Id == guild.Id)
+        {
+            preferredServerId = guild.Id;
+            preferredChannelId = channel.Id;
+        }
+    }
+
     private void RefreshChannels_Click(object sender, RoutedEventArgs e) => RefreshServers();
     private void SourceMode_Changed(object sender, RoutedEventArgs e) { if (IsLoaded) RefreshSources(); }
     private void RefreshSources_Click(object sender, RoutedEventArgs e) => RefreshSources();
@@ -633,7 +678,10 @@ public partial class MainWindow : Window
             DeviceCaptureMode = DeviceMode.IsChecked == true,
             CaptureDeviceId = preferredCaptureDeviceId,
             LocalMonitorEnabled = LocalMonitorEnabled.IsChecked == true,
-            LocalOutputDeviceId = preferredLocalOutputId
+            LocalOutputDeviceId = preferredLocalOutputId,
+            DiscordServerId = preferredServerId,
+            DiscordVoiceChannelId = preferredChannelId,
+            DiscordCommandsEnabled = DiscordCommandsEnabled.IsChecked == true
         };
         if (next != settings) TrySaveSettings(next);
         shutdown.Cancel();

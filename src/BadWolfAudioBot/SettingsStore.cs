@@ -15,6 +15,9 @@ internal sealed record AppSettings
     public string? CaptureDeviceId { get; init; }
     public bool LocalMonitorEnabled { get; init; }
     public string? LocalOutputDeviceId { get; init; }
+    public ulong? DiscordServerId { get; init; }
+    public ulong? DiscordVoiceChannelId { get; init; }
+    public bool DiscordCommandsEnabled { get; init; }
     public string? ProtectedBotToken { get; init; }
 }
 

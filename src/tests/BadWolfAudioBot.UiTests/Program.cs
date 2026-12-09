@@ -220,17 +220,26 @@ internal static class Program
             Check(ReferenceEquals(host.Content, spotify) && query.Text == "test query" && ReferenceEquals(browser, spotify.FindName("SpotifyBrowser")), "Spotify panel, browser and query retained across tabs");
             tabs.SelectedIndex = 0;
             ApplyLayout(window);
+            Find<CheckBox>(window, "DiscordCommandsEnabled").IsChecked = true;
+            localSlider.Value = 23;
             CloseAndPump(window);
+            Check(store.Load().DiscordCommandsEnabled && store.Load().LocalVolumePercent == 23,
+                "persist remote-command permission and local volume");
             Check(store.Load().VolumePercent == 42 && SettingsStore.ReadToken(store.Load()) == dummy &&
                 !store.Load().DarkTheme, "closing saves final volume and preserves token and theme");
 
             var reopened = new MainWindow(store, spotifyStore);
+            Check(Find<CheckBox>(reopened, "DiscordCommandsEnabled").IsChecked == true &&
+                Find<Slider>(reopened, "LocalVolumeSlider").Value == 23,
+                "restart restores remote-command permission and local gain");
             Check(Find<Slider>(reopened, "VolumeSlider").Value == 42 &&
                 Find<TextBlock>(reopened, "VolumeText").Text == "42%", "restart restores final volume");
             Find<Slider>(reopened, "VolumeSlider").Value = 0;
             Find<Button>(reopened, "ForgetTokenButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(Find<PasswordBox>(reopened, "TokenBox").Password.Length == 0 &&
-                SettingsStore.ReadToken(store.Load()) is null, "forget removes saved token and clears field");
+                SettingsStore.ReadToken(store.Load()) is null &&
+                Find<CheckBox>(reopened, "DiscordCommandsEnabled").IsChecked == false &&
+                !store.Load().DiscordCommandsEnabled, "forget removes saved token and remote permission");
             CloseAndPump(reopened);
             var muted = new MainWindow(store, spotifyStore);
             Check(Find<Slider>(muted, "VolumeSlider").Value == 0 &&
@@ -291,12 +300,14 @@ internal static class Program
     private static void CheckDiscordCommands()
     {
         var builders = DiscordPlaybackCommands.BuildCommands();
-        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "stop", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
-            "all nine Discord slash commands");
+        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "like", "stop", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
+            "all ten Discord slash commands");
         Check(builders[0].Options.Count == 1 && builders[0].Options[0].Name == "song" &&
             builders[0].Options[0].IsRequired == true && builders[0].Options[0].MaxLength == 500,
             "required song argument");
         foreach (var builder in builders) _ = builder.Build();
+        Check(DiscordPlaybackCommands.TryParse("like", null, out var like) &&
+            like == new ChatPlaybackRequest(ChatPlaybackAction.Like), "parse like command");
         Check(DiscordPlaybackCommands.TryParse("volume", null, 0, out var mute) && mute!.Level == 0 &&
             DiscordPlaybackCommands.TryParse("volume", null, 100, out var full) && full!.Level == 100 &&
             DiscordPlaybackCommands.TryParse("volume", null, out var query) && query!.Level is null &&
@@ -392,6 +403,23 @@ internal static class Program
                 Check(handler.LastWrite == endpoint && !result.Contains("failed"),
                     "remote " + action + " uses the existing playback API");
             }
+            Check(Execute(ChatPlaybackAction.Play, "https://open.spotify.com/track/0123456789ABCDEFGHIJKL?si=test").Contains("Linked track") &&
+                handler.LastWrite == "play" && handler.LastBody.Contains("spotify:track:0123456789ABCDEFGHIJKL"),
+                "remote play resolves direct track link");
+            handler.CurrentTrack = true;
+            Check(Execute(ChatPlaybackAction.Like).Contains("Saved to Liked Songs: Linked track") && handler.Likes == 1,
+                "remote like saves the actual selected device track");
+            handler.OnPlayback = () => handler.CurrentTrack = false;
+            handler.CurrentTrack = false;
+            Check(Execute(ChatPlaybackAction.Like).Contains("No current Spotify track") && handler.Likes == 1,
+                "like without a current track makes no library write");
+            handler.OnPlayback = null;
+            handler.CurrentTrack = true;
+            bool likeAllowed = true;
+            handler.OnPlayback = () => likeAllowed = false;
+            Check(Execute(ChatPlaybackAction.Like, allowed: () => likeAllowed).Contains("no longer allowed") &&
+                handler.Likes == 1, "permission revocation during playback lookup prevents library write");
+            handler.OnPlayback = null;
             int writes = handler.Writes;
             Check(Execute(ChatPlaybackAction.Play, "Artist - Track", () => false).Contains("not available") &&
                 handler.Writes == writes, "denied remote command sends nothing");
@@ -438,7 +466,9 @@ internal static class Program
 
     private sealed class StartupSpotifyHandler : HttpMessageHandler
     {
-        internal int Tokens, Devices, Playback, Profiles, Writes;
+        internal int Tokens, Devices, Playback, Profiles, Writes, Likes;
+        internal bool CurrentTrack;
+        internal Action? OnPlayback;
         internal string LastWrite = "", LastBody = "";
         internal Action? OnSearch;
 
@@ -461,7 +491,20 @@ internal static class Program
                     break;
                 case "https://api.spotify.com/v1/me/player" when request.Method == HttpMethod.Get:
                     Playback++;
-                    status = HttpStatusCode.NoContent;
+                    OnPlayback?.Invoke();
+                    if (CurrentTrack)
+                        body = """{"is_playing":true,"device":{"id":"startup-edge"},"item":{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Linked track"}}""";
+                    else
+                    {
+                        status = HttpStatusCode.NoContent;
+                        body = "";
+                    }
+                    break;
+                case "https://api.spotify.com/v1/tracks/0123456789ABCDEFGHIJKL" when request.Method == HttpMethod.Get:
+                    body = """{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Linked track"}""";
+                    break;
+                case "https://api.spotify.com/v1/me/library?uris=spotify%3Atrack%3A0123456789ABCDEFGHIJKL" when request.Method == HttpMethod.Put:
+                    Likes++;
                     body = "";
                     break;
                 case "https://api.spotify.com/v1/me" when request.Method == HttpMethod.Get:

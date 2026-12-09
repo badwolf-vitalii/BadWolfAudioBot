@@ -3,7 +3,7 @@ using Discord.WebSocket;
 
 namespace BadWolfAudioBot;
 
-internal enum ChatPlaybackAction { Play, Stop, Pause, Resume, Next, Previous, Volume, VolumeUp, VolumeDown }
+internal enum ChatPlaybackAction { Play, Stop, Pause, Resume, Next, Previous, Volume, VolumeUp, VolumeDown, Like }
 
 internal sealed record ChatPlaybackRequest(ChatPlaybackAction Action, string? Song = null, int? Level = null);
 
@@ -21,7 +21,8 @@ internal sealed class DiscordPlaybackCommands : IDisposable
 {
     private static readonly (string Name, string Description, ChatPlaybackAction Action)[] Definitions =
     [
-        ("play", "Search Spotify and play the first matching track", ChatPlaybackAction.Play),
+        ("play", "Play a Spotify track link or search for the first matching track", ChatPlaybackAction.Play),
+        ("like", "Save the current track to the controller account's Liked Songs", ChatPlaybackAction.Like),
         ("stop", "Stop playback (pause without disconnecting the bot)", ChatPlaybackAction.Stop),
         ("pause", "Pause the current track", ChatPlaybackAction.Pause),
         ("resume", "Resume the current track", ChatPlaybackAction.Resume),
@@ -50,7 +51,7 @@ internal sealed class DiscordPlaybackCommands : IDisposable
     {
         var builder = new SlashCommandBuilder().WithName(definition.Name).WithDescription(definition.Description);
         if (definition.Action == ChatPlaybackAction.Play)
-            builder.AddOption("song", ApplicationCommandOptionType.String, "Song title and optional artist",
+            builder.AddOption("song", ApplicationCommandOptionType.String, "Song title, artist, Spotify track link or track URI",
                 isRequired: true, minLength: 1, maxLength: 500);
         if (definition.Action == ChatPlaybackAction.Volume)
             builder.AddOption("level", ApplicationCommandOptionType.Integer, "Stream volume (0-100); omit to show it",
