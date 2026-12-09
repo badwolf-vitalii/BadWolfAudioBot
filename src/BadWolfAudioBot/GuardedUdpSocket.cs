@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Net.Sockets;
 using Discord.Net.Udp;
 
 namespace BadWolfAudioBot;
@@ -8,6 +10,8 @@ namespace BadWolfAudioBot;
 internal sealed class GuardedUdpSocket : IUdpSocket
 {
     private readonly IUdpSocket inner;
+    private readonly VoiceUdpMonitor? monitor;
+    private VoiceUdpDiagnostics diagnostics = new();
     private readonly object gate = new();
     private readonly SemaphoreSlim lifecycle = new(1, 1);
     private CancellationToken parentToken;
@@ -16,12 +20,21 @@ internal sealed class GuardedUdpSocket : IUdpSocket
     private bool accepting, disposed;
 
     public GuardedUdpSocket() : this(DefaultUdpSocketProvider.Instance()) { }
-    internal GuardedUdpSocket(IUdpSocket inner) => this.inner = inner;
-
-    public event Func<byte[], int, int, Task> ReceivedDatagram
+    internal GuardedUdpSocket(IUdpSocket inner, VoiceUdpMonitor? monitor = null)
     {
-        add => inner.ReceivedDatagram += value;
-        remove => inner.ReceivedDatagram -= value;
+        this.inner = inner;
+        this.monitor = monitor;
+        inner.ReceivedDatagram += ReceiveAsync;
+    }
+
+    public event Func<byte[], int, int, Task>? ReceivedDatagram;
+    internal VoiceUdpSnapshot Snapshot() => Volatile.Read(ref diagnostics).Snapshot(Stopwatch.GetTimestamp());
+
+    private Task ReceiveAsync(byte[] data, int index, int count)
+    {
+        if (Volatile.Read(ref diagnostics).Received(data.AsSpan(index, count), Stopwatch.GetTimestamp()))
+            return Task.CompletedTask;
+        return ReceivedDatagram?.Invoke(data, index, count) ?? Task.CompletedTask;
     }
 
     public ushort Port
@@ -55,7 +68,10 @@ internal sealed class GuardedUdpSocket : IUdpSocket
             lock (gate) ObjectDisposedException.ThrowIf(disposed, this);
             await CloseAdmissionAsync().ConfigureAwait(false);
             await inner.StartAsync().ConfigureAwait(false);
+            var next = new VoiceUdpDiagnostics();
+            Volatile.Write(ref diagnostics, next);
             lock (gate) accepting = !parentToken.IsCancellationRequested;
+            monitor?.Attach(next);
         }
         finally { lifecycle.Release(); }
     }
@@ -97,9 +113,32 @@ internal sealed class GuardedUdpSocket : IUdpSocket
 
     private async Task SendCoreAsync(byte[] data, int index, int count)
     {
-        try { await inner.SendAsync(data, index, count).ConfigureAwait(false); }
+        var tracker = Volatile.Read(ref diagnostics);
+        VoiceDatagramKind kind = VoiceDatagramKind.Other;
+        bool success = false;
+        try
+        {
+            // Validate/observe within the protected send lifetime: even an
+            // invalid buffer range must release the admission on failure.
+            kind = tracker.SentAttempt(data.AsSpan(index, count), Stopwatch.GetTimestamp());
+            await inner.SendAsync(data, index, count).ConfigureAwait(false);
+            success = true;
+            if (kind == VoiceDatagramKind.LegacyKeepalive && monitor is not null &&
+                !parentToken.IsCancellationRequested &&
+                tracker.BeginProbe(Stopwatch.GetTimestamp()) is { } probe)
+            {
+                try { await inner.SendAsync(probe, 0, probe.Length).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is SocketException or ObjectDisposedException or OperationCanceledException or InvalidOperationException)
+                {
+                    // A diagnostic probe is optional. Do not terminate an
+                    // otherwise healthy voice session because it failed.
+                    tracker.ProbeFailed(probe);
+                }
+            }
+        }
         finally
         {
+            tracker.SendCompleted(kind, count, success);
             lock (gate)
             {
                 if (--sends == 0) drained!.TrySetResult();
@@ -118,6 +157,7 @@ internal sealed class GuardedUdpSocket : IUdpSocket
                 disposed = true;
             }
             CloseAdmissionAsync().GetAwaiter().GetResult();
+            inner.ReceivedDatagram -= ReceiveAsync;
             inner.Dispose();
         }
         finally { lifecycle.Release(); }

@@ -13,6 +13,10 @@ internal sealed class AudioRelay
     private StreamDiagnostics? diagnostics;
     internal StreamDiagnostics? Diagnostics => Volatile.Read(ref diagnostics);
     internal int BufferTargetMs { get; init; } = StreamBufferProfile.DefaultMs;
+    internal VoiceUdpMonitor? NetworkMonitor { get; init; }
+    // Preserve the pinned Discord.Net default; this is an encoder hint,
+    // not measured packet loss. The library does not enable inband FEC.
+    internal const int EncoderPacketLossHint = 30;
     public double Volume { set => Volatile.Write(ref volume, Math.Clamp(value, 0, 1)); }
     public double LocalVolume { set => Volatile.Write(ref localVolume, Math.Clamp(value, 0, 1)); }
     public double Peak => Volatile.Read(ref peak);
@@ -49,6 +53,7 @@ internal sealed class AudioRelay
         try
         {
             ct.ThrowIfCancellationRequested();
+            NetworkMonitor?.Reset();
             DiagnosticLog.Write("Voice", $"Connecting to voice channel {channel.Id}.");
             voice = await channel.ConnectAsync(selfDeaf: true);
             voice.Disconnected += OnDisconnected;
@@ -96,10 +101,10 @@ internal sealed class AudioRelay
             // Our single dedicated sender owns pacing and buffering. Keep the
             // direct stream and existing guarded UDP shutdown semantics; do
             // not introduce Discord.Net's independent buffered-send worker.
-            using var output = activeVoice.CreateDirectPCMStream(AudioApplication.Music, bitrate: bitrate);
+            using var output = activeVoice.CreateDirectPCMStream(AudioApplication.Music, bitrate: bitrate, packetLoss: EncoderPacketLossHint);
             await activeVoice.SetSpeakingAsync(true);
             ct.ThrowIfCancellationRequested();
-            DiagnosticLog.Write("Voice", $"Direct PCM stream started. Target={reader.TargetMs} ms; capacity={StreamBufferProfile.CapacityMs} ms; Opus={bitrate / 1000} kbps.");
+            DiagnosticLog.Write("Voice", $"Direct PCM stream started. Target={reader.TargetMs} ms; capacity={StreamBufferProfile.CapacityMs} ms; Opus={bitrate / 1000} kbps; encoder loss hint={EncoderPacketLossHint}%; inband FEC=off.");
             connected();
             // Slow process checks and disk writes must never run on the audio
             // sender. Cancellation/failure is propagated by the same session.
@@ -137,7 +142,11 @@ internal sealed class AudioRelay
                         lateFrames, missedPeriods, maxLateMs, maxSendMs, activeVoice.UdpLatency, bitrate,
                         reader.CorrectionPpm, reader.CorrectionSamples, framesSent, reader.BufferingFrames,
                         pcm.CapturedBytes / (double)PcmBuffer.BytesPerMillisecond, pcm.CaptureMmcss,
-                        priority.Enabled, waiter.HighResolution));
+                        priority.Enabled, waiter.HighResolution)
+                    {
+                        VoiceWebSocketRttMs = activeVoice.Latency,
+                        Network = NetworkMonitor?.Snapshot()
+                    });
                 }
 
                 try
@@ -188,7 +197,8 @@ internal sealed class AudioRelay
                     BufferMs = pcm.Count / (double)PcmBuffer.BytesPerMillisecond,
                     CapturedMs = pcm.CapturedBytes / (double)PcmBuffer.BytesPerMillisecond,
                     DroppedMs = pcm.DroppedBytes / (double)PcmBuffer.BytesPerMillisecond,
-                    CaptureDiscontinuities = pcm.Discontinuities
+                    CaptureDiscontinuities = pcm.Discontinuities,
+                    Network = NetworkMonitor?.Snapshot() ?? final.Network
                 };
                 Volatile.Write(ref diagnostics, final);
                 DiagnosticLog.Write("Audio quality", "Final: " + final.ToLogString());

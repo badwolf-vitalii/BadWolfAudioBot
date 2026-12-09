@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private AppSettings settings = new();
     private bool darkTheme;
     private DiscordSocketClient? client;
+    private VoiceUdpMonitor? voiceUdpMonitor;
     private DiscordPlaybackCommands? playbackCommands;
     private readonly Dictionary<ulong, DiscordNowPlaying> nowPlayingSessions = new();
     private CancellationTokenSource? streamStop;
@@ -275,14 +276,17 @@ public partial class MainWindow : Window
             DiagnosticLog.Write("Discord.Net", $"Native libdave SHA256: {Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.IO.File.ReadAllBytes(System.IO.Path.Combine(AppContext.BaseDirectory, "libdave.dll"))))}");
             DiagnosticLog.Write("Discord.Net", $"WebSocket: {typeof(DiscordSocketClient).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion}; DAVE: {typeof(Discord.LibDave.Dave).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion}");
             StatusText.Text = "Connecting to Discord…";
+            var networkMonitor = new VoiceUdpMonitor();
+            var malformedFrames = new MalformedFrameLogLimiter();
             var socket = new DiscordSocketClient(new DiscordSocketConfig
             {
                 GatewayIntents = GatewayIntents.Guilds | GatewayIntents.GuildVoiceStates,
                 ConnectionTimeout = 30000,
                 LogLevel = LogSeverity.Debug,
-                UdpSocketProvider = () => new GuardedUdpSocket()
+                UdpSocketProvider = networkMonitor.CreateSocket
             });
             client = socket;
+            voiceUdpMonitor = networkMonitor;
             playbackCommands = new DiscordPlaybackCommands(socket, (interaction, request) =>
                 Dispatcher.InvokeAsync(new Func<Task<ChatPlaybackReply>>(() =>
                     ExecuteDiscordPlaybackAsync(socket, interaction, request))).Task.Unwrap());
@@ -292,7 +296,10 @@ public partial class MainWindow : Window
                     entry.Source.StartsWith("Dave", StringComparison.OrdinalIgnoreCase) ||
                     entry.Severity <= LogSeverity.Warning)
                 {
-                    DiagnosticLog.Write(entry.Source, $"{entry.Severity}: {entry.Message}\n{entry.Exception}", token);
+                    string? message = malformedFrames.Summarize(entry.Source, entry.Message ?? "",
+                        entry.Severity == LogSeverity.Debug, entry.Exception is not null);
+                    if (message is not null)
+                        DiagnosticLog.Write(entry.Source, $"{entry.Severity}: {message}\n{entry.Exception}", token);
                 }
                 return Task.CompletedTask;
             };
@@ -699,7 +706,8 @@ public partial class MainWindow : Window
         {
             Volume = VolumeSlider.Value / 100,
             LocalVolume = LocalVolumeSlider.Value / 100,
-            BufferTargetMs = SelectedStreamBufferMs
+            BufferTargetMs = SelectedStreamBufferMs,
+            NetworkMonitor = voiceUdpMonitor
         };
         lastDiagnostics = null;
         StreamDiagnosticsText.Text = "Waiting for audio capture…";

@@ -12,6 +12,7 @@
     <Compile Include="../../BadWolfAudioBot/StreamDiagnostics.cs" Link="StreamDiagnostics.cs" />
     <Compile Include="../../BadWolfAudioBot/NativeVoiceDependencies.cs" Link="NativeVoiceDependencies.cs" />
     <Compile Include="../../BadWolfAudioBot/GuardedUdpSocket.cs" Link="GuardedUdpSocket.cs" />
+    <Compile Include="../../BadWolfAudioBot/VoiceUdpDiagnostics.cs" Link="VoiceUdpDiagnostics.cs" />
     <PackageReference Include="Discord.Net.WebSocket" Version="[3.20.2-nightly.20261111.899]" />
     <PackageReference Include="Discord.Net.Dave" Version="[3.20.2-nightly.20261111.899]" />
     <PackageReference Include="Discord.Net.Core" Version="[3.20.2-nightly.20261111.899]" />
