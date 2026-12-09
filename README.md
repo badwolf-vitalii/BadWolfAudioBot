@@ -13,7 +13,8 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 - Modern WPF interface with light and dark themes, a compact header, a custom Windows application icon, a connection/streaming indicator, and always-visible start/stop controls. Theme, streaming and local-monitor volumes (including mute), selected Discord server/channel, selected capture mode and endpoint IDs, and the optional Discord command permission are remembered between normal application restarts.
 - Bot token is remembered after a successful connection using Windows DPAPI (current-user scope), not plaintext. Use **Forget token** while disconnected to remove the locally saved credential.
 - 48 kHz stereo PCM with bounded buffering, silence on underrun and Opus transmission.
-- Optional Discord slash commands for Spotify playback, direct track links, Liked Songs, current-track progress and relay volume; live track nickname and Listening activity during streaming.
+- Optional Discord slash commands for Spotify playback, direct track links, personal playlists, current-track progress and relay volume; live track nickname and Listening activity during streaming.
+- Local SQLite history of authorized Discord play requests and persistent per-user Spotify playlist bindings.
 - Independent Discord streaming and local-monitor volume with optional monitoring of a dedicated output-device source. No microphone, recording or FFmpeg; a separately installed virtual audio cable is optional for isolated endpoint routing. Spotify personal playback controls do not start audio capture. Only share audio you have permission to transmit.
 
 ## Requirements
@@ -63,7 +64,7 @@ On Windows x64, run the WPF theme, tab-state, saved preferences, responsive layo
 
     dotnet run --project src/tests/BadWolfAudioBot.UiTests -c Release
 
-Run the Spotify API and authorization tests (mock HTTP responses):
+Run the Spotify API, authorization, personal playlist and SQLite history tests (mock HTTP responses and temporary local databases):
 
     dotnet run --project src/tests/BadWolfAudioBot.SpotifyTests -c Release
 
@@ -93,13 +94,14 @@ The source and local output must be distinct; same-endpoint monitoring is reject
 
 ## Discord playback commands
 
-Enable **Allow playback, library and volume commands from Discord** in the Audio relay tab after connecting the bot. Commands are registered in the selected server; the Discord installation must include the `applications.commands` scope (the ordinary bot installation normally includes it). If registration fails, check the bot installation and refresh the server list. No Message Content Intent is required.
+Enable **Allow playback, playlist and volume commands from Discord** in the Audio relay tab after connecting the bot. Commands are registered in the selected server; the Discord installation must include the `applications.commands` scope (the ordinary bot installation normally includes it). If registration fails, check the bot installation and refresh the server list. No Message Content Intent is required.
 
 | Command | Action |
 | --- | --- |
 | `/play song:Artist - Title` | Search for and request the first matching track |
 | `/play song:https://open.spotify.com/track/<id>` | Request the exact linked track; Spotify track URIs also accepted |
-| `/like` | Save the current track on the selected Connect device to the authorized Spotify account's Liked Songs |
+| `/like` | Add the current track to the caller's named playlist on the authorized Spotify account, creating it if needed |
+| `/unlike` | Remove the current track from the caller's playlist; never create a playlist |
 | `/nowplaying` | Show the selected device's current Spotify track, playing/paused state and elapsed/total time |
 | `/stop` | Stop playback by pausing; keep the voice connection |
 | `/pause` | Pause playback |
@@ -111,9 +113,30 @@ Enable **Allow playback, library and volume commands from Discord** in the Audio
 | `/volumeup` | Increase stream volume by 10 percentage points |
 | `/volumedown` | Decrease stream volume by 10 percentage points |
 
-The desktop app must be running and streaming; Spotify playback commands also require Spotify authorization and a Connect device selected. Volume commands use the live relay slider, do not require Spotify authorization and never change local monitoring volume. Only members of the selected server who are in the bot's current live voice channel may control playback. Permission is off for new installations and is remembered after explicit opt-in; it can be revoked while streaming. This permission includes saving songs to the controller account's library, so enable it only for trusted participants. Server/channel IDs are saved and restored on bot connection; unavailable saved selections are not replaced with another server or channel. Forgetting the bot token clears saved Discord selections and chat permission. Connecting the bot and starting a stream still require explicit user actions. The commands reuse the desktop playback controller, including device-ID recovery; they do not start a relay, join another channel, change the selected audio source or bypass media protections. Responses are private to the invoker. Spotify has no separate Stop endpoint, so Stop and Pause have the same playback effect. Only use playback and audio sharing where authorized. Existing Spotify authorizations need one renewed consent for `user-library-modify`: Forget account, then Connect Spotify with the same Client ID and account. `/like` reads actual playback state, verifies the selected device and saves the current catalog track via `PUT /me/library`; it does not toggle or remove saved songs. Track links use the official track API and exact URI, not a search; album/playlist, shortened and unrelated links are rejected. The desktop search field accepts the same direct links.
+The desktop app must be running and streaming; Spotify playback commands also require Spotify authorization and a Connect device selected. Volume commands use the live relay slider, do not require Spotify authorization and never change local monitoring volume. Only members of the selected server who are in the bot's current live voice channel may control playback. Permission is off for new installations and is remembered after explicit opt-in; it can be revoked while streaming. This permission includes managing participants' named playlists on the controller account and recording authorized play requests locally, so enable it only for trusted participants and inform them of the recording. Server/channel IDs are saved and restored on bot connection; unavailable saved selections are not replaced with another server or channel. Forgetting the bot token clears saved Discord selections and chat permission. Connecting the bot and starting a stream still require explicit user actions. The commands reuse the desktop playback controller, including device-ID recovery; they do not start a relay, join another channel, change the selected audio source or bypass media protections. Responses are private to the invoker. Spotify has no separate Stop endpoint, so Stop and Pause have the same playback effect. Only use playback and audio sharing where authorized. Existing Spotify authorizations need renewed consent for `playlist-read-private`, `playlist-modify-private` and `playlist-modify-public`: Forget account, then Connect Spotify with the same Client ID and account. Both playlist commands read actual playback state and verify the selected device. Neither writes to Liked Songs. Track links use the official track API and exact URI, not a search; album/playlist, shortened and unrelated links are rejected. The desktop search field accepts the same direct links.
 
 During a live relay, the bot automatically uses `Artist — Track` as its server nickname (up to 32 characters) and sets a standard Discord Listening activity (global to the bot). Grant the bot **Change Nickname** in the selected server; missing permission does not prevent streaming, activity or `/nowplaying`. The display follows the authorized, explicitly selected Spotify Connect device, not audio recognition; an unrelated device is never published. A paused track is marked in the activity. Metadata is checked approximately every eight seconds, with backoff on Spotify errors/rate limits; nickname and activity writes occur only when the displayed value changes. `/nowplaying` gives a private, fresh playback snapshot with a text progress bar and elapsed/total time when available, not a live-updating Discord Rich Presence bar. On no current track or stream end the original nickname is restored (including no nickname) and the activity cleared. Cleanup is best effort if Discord is unreachable or permission is revoked; failed restoration is retried before another stream or disconnect. A forced process termination cannot guarantee nickname restoration. Metadata failures do not interrupt the audio relay. Track names in the nickname and activity are visible to other Discord users while streaming.
+
+## Personal playlists and play request history
+
+Each Discord user gets a separate playlist on the desktop controller's authorized Spotify account. On the first `/like`, the bot uses the caller's Discord server display name as the playlist name. It reuses a uniquely named, unclaimed playlist owned by the account, or creates a private one if none is suitable. The local database binds the playlist ID to the immutable Discord user ID and Spotify account ID; later nickname changes do not switch the playlist, and equal display names do not share a bound playlist. Newly created private playlists also include a Discord user ID marker in their description to recover the binding after a local database loss. The bot never edits another user's already bound or marked playlist, or a followed playlist owned by another Spotify account. If several unclaimed playlists share the same name, `/like` creates a separate private list and `/unlike` refuses to guess. A mapped playlist keeps its existing Spotify name. Avoid exposing the marker by making a generated playlist public.
+
+`/like` adds the current catalog track only when it is absent; `/unlike` removes the current track by URI only when it is present. It never creates or deletes a playlist. Existing Liked Songs remain unchanged. The playlist belongs to the controller's Spotify account, not to the Discord member's own Spotify account. Both commands honor the active voice-channel permission and current selected Connect device.
+
+The database is created on first use at `%LOCALAPPDATA%/BadWolfAudioBot/music.db` (SQLite via Microsoft.Data.Sqlite). Tables:
+
+- `play_requests`: Discord interaction, server, voice channel and user IDs; username and display-name snapshots; original search or link; UTC request/completion times; resolved track URI, title and artists; outcome (`pending`, `accepted`, `not_found`, `rejected`, `failed`, `cancelled`). Accepted means Spotify accepted the playback request, not proof the audio was heard. Requests that never received a completion remain pending. Only valid, authorized Discord `/play` commands are recorded; desktop playback, auto-advance and unauthorized requests are excluded.
+- `playlist_bindings`: Spotify account ID, Discord user ID and Spotify playlist ID. Bindings prevent name collisions across users and accounts.
+
+For example, inspect the history using a SQLite browser or query:
+
+```sql
+SELECT requested_at_utc, display_name, query, track_name, artists, status
+FROM play_requests
+ORDER BY requested_at_utc DESC;
+```
+
+The database is local, unencrypted, retained across restarts and contains personal identifiers and search history, but no OAuth tokens, bot tokens or audio. Do not share it. A history write failure produces a warning but does not stop playback; playlist commands fail safely if the binding database is unavailable. Back up the database while the app is closed to preserve history and bindings. No history viewer or remote database service is included.
 
 ## Application icon
 

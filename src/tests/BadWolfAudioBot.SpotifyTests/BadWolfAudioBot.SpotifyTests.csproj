@@ -7,6 +7,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../BadWolfAudioBot/Spotify/SpotifyApi.cs" Link="SpotifyApi.cs" />
+    <Compile Include="../../BadWolfAudioBot/Spotify/SpotifyApi.Playlists.cs" Link="SpotifyApi.Playlists.cs" />
+    <Compile Include="../../BadWolfAudioBot/DiscordMusicStore.cs" Link="DiscordMusicStore.cs" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.24" />
     <Compile Include="../../BadWolfAudioBot/Spotify/SpotifyOAuth.cs" Link="SpotifyOAuth.cs" />
     <Compile Include="../../BadWolfAudioBot/Spotify/SettingsStore.cs" Link="SettingsStore.cs" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />

@@ -396,7 +396,7 @@ public partial class MainWindow : Window
         {
             await commands.EnsureRegisteredAsync(guild);
             if (IsCurrent())
-                DiscordCommandsStatus.Text = "Commands ready: /play, /like, /nowplaying, /stop, /pause, /resume, /next, /prev, /volume, /volumeup, /volumedown. Enable above and join the bot's live voice channel.";
+                DiscordCommandsStatus.Text = "Commands ready: /play, /like, /unlike, /nowplaying, /stop, /pause, /resume, /next, /prev, /volume, /volumeup, /volumedown. Enable above and join the bot's live voice channel.";
         }
         catch (Exception ex)
         {
@@ -430,7 +430,12 @@ public partial class MainWindow : Window
         // The dispatcher serializes updates with the desktop slider.
         if (DiscordPlaybackCommands.IsVolumeCommand(request.Action))
             return Task.FromResult(ApplyStreamVolumeCommand(request));
-        return spotifyPanel.ExecuteChatCommandAsync(request, Allowed, streamStop.Token);
+        var caller = socket.GetGuild(interaction.GuildId!.Value)?.GetUser(interaction.User.Id);
+        if (caller is null || activeChannelId is not ulong channelId)
+            return Task.FromResult("Playback commands are not available in this voice session.");
+        var identity = new DiscordRequestIdentity(interaction.Id, interaction.GuildId.Value, channelId,
+            caller.Id, caller.Username, caller.DisplayName);
+        return spotifyPanel.ExecuteChatCommandAsync(request, Allowed, streamStop.Token, identity);
     }
 
     internal string ApplyStreamVolumeCommand(ChatPlaybackRequest request)

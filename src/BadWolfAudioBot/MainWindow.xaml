@@ -162,9 +162,9 @@
                                 </DockPanel>
                             </StackPanel>
                         </Grid>
-                        <CheckBox x:Name="DiscordCommandsEnabled" Content="Allow playback, library and volume commands from Discord"
+                        <CheckBox x:Name="DiscordCommandsEnabled" Content="Allow playback, playlist and volume commands from Discord"
                                   IsChecked="False" Margin="0,10,0,4"
-                                  ToolTip="Allow members in the bot's active voice channel to control playback, save the current track to this Spotify account and change stream volume."/>
+                                  ToolTip="Allow members in the bot's active voice channel to control playback, manage their named playlists on this Spotify account and change stream volume. Authorized play requests are recorded locally."/>
                         <TextBlock x:Name="DiscordCommandsStatus" Text="Connect the bot to register playback and stream-volume commands."
                                    Style="{StaticResource HintStyle}" TextWrapping="Wrap"/>
                     </StackPanel>

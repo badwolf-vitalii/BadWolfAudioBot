@@ -12,6 +12,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using BadWolfAudioBot;
+using Microsoft.Data.Sqlite;
 
 internal static class Program
 {
@@ -360,14 +361,16 @@ internal static class Program
     private static void CheckDiscordCommands()
     {
         var builders = DiscordPlaybackCommands.BuildCommands();
-        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "like", "nowplaying", "stop", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
-            "all eleven Discord slash commands");
+        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "like", "unlike", "nowplaying", "stop", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
+            "all twelve Discord slash commands");
         Check(builders[0].Options.Count == 1 && builders[0].Options[0].Name == "song" &&
             builders[0].Options[0].IsRequired == true && builders[0].Options[0].MaxLength == 500,
             "required song argument");
         foreach (var builder in builders) _ = builder.Build();
         Check(DiscordPlaybackCommands.TryParse("like", null, out var like) &&
             like == new ChatPlaybackRequest(ChatPlaybackAction.Like), "parse like command");
+        Check(DiscordPlaybackCommands.TryParse("unlike", null, out var unlike) &&
+            unlike == new ChatPlaybackRequest(ChatPlaybackAction.Unlike), "parse unlike command");
         Check(DiscordPlaybackCommands.TryParse("nowplaying", null, out var now) &&
             now == new ChatPlaybackRequest(ChatPlaybackAction.NowPlaying), "parse nowplaying command");
         CheckNowPlayingPresentation();
@@ -464,8 +467,9 @@ internal static class Program
             ProtectedRefreshToken = BadWolfAudioBot.Spotify.SettingsStore.Protect("fake-startup-refresh-token")
         });
         var handler = new StartupSpotifyHandler();
+        var musicStore = new DiscordMusicStore(Path.Combine(directory, "music.db"));
         var spotify = new BadWolfAudioBot.Spotify.SpotifyPanel(spotifyStore, new HttpClient(handler),
-            Path.Combine(directory, "browser-profile"), "about:blank");
+            Path.Combine(directory, "browser-profile"), "about:blank", musicStore);
         var window = new MainWindow(new SettingsStore(Path.Combine(directory, "settings.json")), spotifyStore, spotify);
         var tabs = Find<TabControl>(window, "MainTabs");
         var browser = (Microsoft.Web.WebView2.Wpf.WebView2)spotify.FindName("SpotifyBrowser");
@@ -499,10 +503,12 @@ internal static class Program
             Check(handler.Tokens == 1 && handler.Devices == 2 && handler.Playback == 1 && handler.Profiles == 1,
                 "switching tabs does not trigger duplicate refresh");
 
+            ulong requestId = 100;
             string Execute(ChatPlaybackAction action, string? song = null, Func<bool>? allowed = null,
                 CancellationToken token = default)
             {
-                var task = spotify.ExecuteChatCommandAsync(new(action, song), allowed ?? (() => true), token);
+                var identity = new DiscordRequestIdentity(++requestId, 10, 20, 30, "alice", "Alice");
+                var task = spotify.ExecuteChatCommandAsync(new(action, song), allowed ?? (() => true), token, identity);
                 PumpUntil(() => task.IsCompleted, TimeSpan.FromSeconds(10), "Discord command completes: " + action);
                 return task.GetAwaiter().GetResult();
             }
@@ -528,18 +534,24 @@ internal static class Program
             string nowPlaying = Execute(ChatPlaybackAction.NowPlaying);
             Check(nowPlaying.Contains("Linked track") && nowPlaying.Contains("01:37 / 04:32") &&
                 handler.Writes == writesBeforeNowPlaying && handler.Likes == 0, "nowplaying reports actual progress without writing");
-            Check(Execute(ChatPlaybackAction.Like).Contains("Saved to Liked Songs: Linked track") && handler.Likes == 1,
-                "remote like saves the actual selected device track");
+            Check(Execute(ChatPlaybackAction.Like).Contains("Added to playlist 'Alice': Linked track") && handler.Likes == 1,
+                "remote like adds actual selected device track to caller playlist");
+            Check(Execute(ChatPlaybackAction.Like).Contains("Already in playlist") && handler.Likes == 1,
+                "repeat like does not duplicate track");
+            Check(Execute(ChatPlaybackAction.Unlike).Contains("Removed from playlist 'Alice': Linked track") && handler.Unlikes == 1,
+                "remote unlike removes actual selected device track from caller playlist");
+            Check(Execute(ChatPlaybackAction.Unlike).Contains("Not in playlist") && handler.Unlikes == 1,
+                "repeat unlike does not write again");
             handler.OnPlayback = () => handler.CurrentTrack = false;
             handler.CurrentTrack = false;
             Check(Execute(ChatPlaybackAction.Like).Contains("No current Spotify track") && handler.Likes == 1,
-                "like without a current track makes no library write");
+                "like without a current track makes no playlist write");
             handler.OnPlayback = null;
             handler.CurrentTrack = true;
             bool likeAllowed = true;
             handler.OnPlayback = () => likeAllowed = false;
             Check(Execute(ChatPlaybackAction.Like, allowed: () => likeAllowed).Contains("no longer allowed") &&
-                handler.Likes == 1, "permission revocation during playback lookup prevents library write");
+                handler.Likes == 1, "permission revocation during playback lookup prevents playlist write");
             handler.OnPlayback = null;
             int writes = handler.Writes;
             Check(Execute(ChatPlaybackAction.Play, "Artist - Track", () => false).Contains("not available") &&
@@ -549,6 +561,18 @@ internal static class Program
             Check(Execute(ChatPlaybackAction.Play, "Artist - Track", () => permission).Contains("no longer allowed") &&
                 handler.Writes == writes, "revocation during search prevents playback");
             handler.OnSearch = null;
+            using (var db = new SqliteConnection(new SqliteConnectionStringBuilder
+                { DataSource = musicStore.DatabasePath, Pooling = false }.ToString()))
+            {
+                db.Open();
+                using var command = db.CreateCommand();
+                command.CommandText = "SELECT status, COUNT(*) FROM play_requests GROUP BY status";
+                using var rows = command.ExecuteReader();
+                var counts = new Dictionary<string, long>();
+                while (rows.Read()) counts.Add(rows.GetString(0), rows.GetInt64(1));
+                Check(counts.Count == 2 && counts["accepted"] == 2 && counts["failed"] == 1,
+                    "live controller logs accepted and failed authorized play requests; denied call excluded");
+            }
             using var cancelled = new CancellationTokenSource();
             cancelled.Cancel();
             Check(Execute(ChatPlaybackAction.Next, token: cancelled.Token).Contains("not available") &&
@@ -587,8 +611,8 @@ internal static class Program
 
     private sealed class StartupSpotifyHandler : HttpMessageHandler
     {
-        internal int Tokens, Devices, Playback, Profiles, Writes, Likes;
-        internal bool CurrentTrack;
+        internal int Tokens, Devices, Playback, Profiles, Writes, Likes, Unlikes;
+        internal bool CurrentTrack, PlaylistExists, PlaylistContainsTrack;
         internal Action? OnPlayback;
         internal string LastWrite = "", LastBody = "";
         internal Action? OnSearch;
@@ -624,13 +648,35 @@ internal static class Program
                 case "https://api.spotify.com/v1/tracks/0123456789ABCDEFGHIJKL" when request.Method == HttpMethod.Get:
                     body = """{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Linked track"}""";
                     break;
-                case "https://api.spotify.com/v1/me/library?uris=spotify%3Atrack%3A0123456789ABCDEFGHIJKL" when request.Method == HttpMethod.Put:
+                case "https://api.spotify.com/v1/me/playlists?limit=50&offset=0" when request.Method == HttpMethod.Get:
+                    body = PlaylistExists
+                        ? """{"items":[{"id":"1111111111111111111111","name":"Alice","description":"BadWolfAudioBot Discord user: 30","owner":{"id":"owner"}}],"next":null}"""
+                        : """{"items":[],"next":null}""";
+                    break;
+                case "https://api.spotify.com/v1/me/playlists" when request.Method == HttpMethod.Post:
+                    PlaylistExists = true;
+                    status = HttpStatusCode.Created;
+                    body = """{"id":"1111111111111111111111"}""";
+                    break;
+                case "https://api.spotify.com/v1/playlists/1111111111111111111111/items?limit=50&offset=0" when request.Method == HttpMethod.Get:
+                    body = PlaylistContainsTrack
+                        ? """{"items":[{"item":{"uri":"spotify:track:0123456789ABCDEFGHIJKL"}}],"next":null}"""
+                        : """{"items":[],"next":null}""";
+                    break;
+                case "https://api.spotify.com/v1/playlists/1111111111111111111111/items" when request.Method == HttpMethod.Post:
                     Likes++;
+                    PlaylistContainsTrack = true;
+                    status = HttpStatusCode.Created;
+                    body = "";
+                    break;
+                case "https://api.spotify.com/v1/playlists/1111111111111111111111/items" when request.Method == HttpMethod.Delete:
+                    Unlikes++;
+                    PlaylistContainsTrack = false;
                     body = "";
                     break;
                 case "https://api.spotify.com/v1/me" when request.Method == HttpMethod.Get:
                     Profiles++;
-                    body = """{"display_name":"Test account"}""";
+                    body = """{"display_name":"Test account","account_id":"account","id":"owner"}""";
                     break;
                 default:
                     if (request.Method == HttpMethod.Get && url.StartsWith("https://api.spotify.com/v1/search?", StringComparison.Ordinal))

@@ -26,6 +26,7 @@
     <PackageReference Include="libsodium" Version="1.0.22" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.24" />
     <InternalsVisibleTo Include="BadWolfAudioBot.UiTests" />
   </ItemGroup>
   <Import Project="VoiceNative.targets" />

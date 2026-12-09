@@ -13,6 +13,7 @@ namespace BadWolfAudioBot.Spotify;
 public partial class SpotifyPanel : UserControl
 {
     private readonly SettingsStore store;
+    private readonly DiscordMusicStore musicStore;
     private readonly HttpClient http;
     private readonly string initialPage;
     private readonly CancellationTokenSource shutdown = new();
@@ -34,9 +35,10 @@ public partial class SpotifyPanel : UserControl
     public SpotifyPanel() : this(new SettingsStore()) { }
 
     internal SpotifyPanel(SettingsStore store, HttpClient? http = null,
-        string? browserProfilePath = null, string initialPage = "https://open.spotify.com/")
+        string? browserProfilePath = null, string initialPage = "https://open.spotify.com/", DiscordMusicStore? musicStore = null)
     {
         this.store = store;
+        this.musicStore = musicStore ?? new DiscordMusicStore();
         this.http = http ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
         {
             Timeout = TimeSpan.FromSeconds(25)
@@ -535,7 +537,7 @@ public partial class SpotifyPanel : UserControl
     }
 
     private async Task<SpotifyTrack?> SearchAndPlayCoreAsync(string query, CancellationToken ct,
-        Func<bool>? allowed = null)
+        Func<bool>? allowed = null, PlayRequestOutcome? outcome = null)
     {
         CheckPlaybackAllowed(allowed, ct);
         var current = api ?? throw new SpotifyException("Connect Spotify first.");
@@ -544,13 +546,19 @@ public partial class SpotifyPanel : UserControl
         CheckPlaybackAllowed(allowed, ct);
         StatusText.Text = "Resolving Spotify track…";
         var track = await current.ResolveTrackAsync(query, ct);
+        if (outcome is not null) outcome.Track = track;
         if (track is null)
         {
+            if (outcome is not null) outcome.Status = "not_found";
             StatusText.Text = "No tracks found.";
             return null;
         }
         device = await ExecuteDeviceCommandAsync(current, device, generation,
-            (target, token) => current.PlayAsync(track, target.Id, token), ct, allowed);
+            async (target, token) =>
+            {
+                await current.PlayAsync(track, target.Id, token);
+                if (outcome is not null) outcome.Status = "accepted";
+            }, ct, allowed);
         EnsureDeviceGeneration(generation);
         TrackText.Text = track.Label;
         TrackStatus.Text = "Playback requested on " + device.Name + ".";
@@ -580,7 +588,52 @@ public partial class SpotifyPanel : UserControl
     // Both local and Discord commands use the same operation gate and device
     // recovery; remote commands cannot choose an unrelated device automatically.
     internal async Task<string> ExecuteChatCommandAsync(ChatPlaybackRequest request, Func<bool> allowed,
-        CancellationToken voiceSessionToken)
+        CancellationToken voiceSessionToken, DiscordRequestIdentity? identity = null)
+    {
+        if ((request.Action is ChatPlaybackAction.Like or ChatPlaybackAction.Unlike) && identity is null)
+            return "A Discord user identity is required for playlist commands.";
+        // Record only authorized Discord /play requests, not desktop playback or
+        // rejected calls from outside the active voice channel.
+        if (request.Action != ChatPlaybackAction.Play || identity is null || closing ||
+            voiceSessionToken.IsCancellationRequested || !allowed() ||
+            string.IsNullOrWhiteSpace(request.Song) || request.Song.Length > 500)
+            return await ExecuteChatCommandCoreAsync(request, allowed, voiceSessionToken, identity, null);
+
+        var outcome = new PlayRequestOutcome();
+        bool recorded = false, historyError = false;
+        try
+        {
+            recorded = musicStore.BeginRequest(identity, request.Song.Trim());
+            if (!recorded) return "This playback request has already been processed.";
+        }
+        catch (Exception ex) when (DiscordMusicStore.IsStorageError(ex))
+        {
+            historyError = true;
+            DiagnosticLog.Write("Music history", $"Could not record request: {ex.GetType().Name}.");
+        }
+
+        string response;
+        try
+        {
+            response = await ExecuteChatCommandCoreAsync(request, allowed, voiceSessionToken, identity, outcome);
+        }
+        finally
+        {
+            if (recorded)
+            {
+                try { musicStore.CompleteRequest(identity.InteractionId, outcome); }
+                catch (Exception ex) when (DiscordMusicStore.IsStorageError(ex))
+                {
+                    historyError = true;
+                    DiagnosticLog.Write("Music history", $"Could not complete request: {ex.GetType().Name}.");
+                }
+            }
+        }
+        return historyError ? response + "\nWarning: local playback history could not be saved." : response;
+    }
+
+    private async Task<string> ExecuteChatCommandCoreAsync(ChatPlaybackRequest request, Func<bool> allowed,
+        CancellationToken voiceSessionToken, DiscordRequestIdentity? identity, PlayRequestOutcome? outcome)
     {
         if (closing || voiceSessionToken.IsCancellationRequested || !allowed())
             return "Playback commands are not available in this voice session.";
@@ -601,7 +654,8 @@ public partial class SpotifyPanel : UserControl
             {
                 if (request.Action == ChatPlaybackAction.Play)
                 {
-                    var track = await SearchAndPlayCoreAsync(request.Song!.Trim(), ct, allowed);
+                    if (outcome is not null) outcome.Status = "failed";
+                    var track = await SearchAndPlayCoreAsync(request.Song!.Trim(), ct, allowed, outcome);
                     result = track is null ? "No tracks found." : "Playback requested: " + track.Label;
                 }
                 else if (request.Action == ChatPlaybackAction.NowPlaying)
@@ -616,7 +670,7 @@ public partial class SpotifyPanel : UserControl
                     CheckPlaybackAllowed(allowed, ct);
                     result = playback.Describe();
                 }
-                else if (request.Action == ChatPlaybackAction.Like)
+                else if (request.Action is ChatPlaybackAction.Like or ChatPlaybackAction.Unlike)
                 {
                     CheckPlaybackAllowed(allowed, ct);
                     var current = api ?? throw new SpotifyException("Connect Spotify first.");
@@ -629,12 +683,18 @@ public partial class SpotifyPanel : UserControl
                     CheckPlaybackAllowed(allowed, ct);
                     if (playback.Track is null)
                     {
-                        result = "No current Spotify track to save.";
+                        result = "No current Spotify track to add or remove.";
                     }
                     else
                     {
-                        await current.SaveTrackAsync(playback.Track, ct);
-                        result = "Saved to Liked Songs: " + playback.Track.Label;
+                        if (identity is null) throw new SpotifyException("A Discord user identity is required.");
+                        void CheckPlaylistAccess()
+                        {
+                            EnsureDeviceGeneration(generation);
+                            CheckPlaybackAllowed(allowed, ct);
+                        }
+                        result = await current.ChangePersonalPlaylistAsync(musicStore, identity, playback.Track,
+                            request.Action == ChatPlaybackAction.Like, CheckPlaylistAccess, ct);
                         StatusText.Text = result;
                     }
                 }
@@ -660,7 +720,18 @@ public partial class SpotifyPanel : UserControl
                 }
             }
             catch (SpotifyException ex) { result = ex.Message; throw; }
-            catch (OperationCanceledException) { result = "Playback command cancelled or timed out."; throw; }
+            catch (OperationCanceledException)
+            {
+                if (outcome is not null && outcome.Status != "accepted") outcome.Status = "cancelled";
+                result = "Playback command cancelled or timed out.";
+                throw;
+            }
+            catch (Exception ex) when (DiscordMusicStore.IsStorageError(ex))
+            {
+                DiagnosticLog.Write("Music history", $"Local database unavailable: {ex.GetType().Name}.");
+                result = "The local music database is unavailable. No unverified playlist will be modified.";
+                StatusText.Text = result;
+            }
         });
         return result;
     }

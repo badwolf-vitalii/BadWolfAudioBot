@@ -134,7 +134,7 @@ internal static class SpotifyTrackLink
 internal enum PlaybackCommand { Resume, Pause, Previous, Next }
 
 // Only the official Spotify APIs. No audio capture, Discord integration or DRM handling.
-internal sealed class SpotifyApi
+internal sealed partial class SpotifyApi
 {
     private readonly HttpClient http;
     private readonly string clientId;
@@ -264,17 +264,21 @@ internal sealed class SpotifyApi
         expiresAt = default;
     }
 
-    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, object? body, CancellationToken ct)
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, object? body, CancellationToken ct,
+        Action? beforeSend = null)
     {
         if (accessToken is null || DateTimeOffset.UtcNow.AddSeconds(60) >= expiresAt)
             await RefreshAsync(ct);
         for (int attempt = 0; ; attempt++)
         {
+            ct.ThrowIfCancellationRequested();
+            beforeSend?.Invoke();
             using var request = new HttpRequestMessage(method, "https://api.spotify.com/v1/" + path);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             if (body is not null) request.Content = JsonContent.Create(body);
             string endpoint = path.Split('?')[0];
             if (endpoint.StartsWith("tracks/", StringComparison.Ordinal)) endpoint = "tracks/{id}";
+            if (endpoint.StartsWith("playlists/", StringComparison.Ordinal)) endpoint = "playlists/{id}/items";
             HttpResponseMessage response;
             try { response = await http.SendAsync(request, ct); }
             catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
@@ -380,22 +384,6 @@ internal sealed class SpotifyApi
         catch (SpotifyException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
         {
             throw new SpotifyException("The linked Spotify track was not found.");
-        }
-    }
-
-    internal async Task SaveTrackAsync(SpotifyTrack track, CancellationToken ct)
-    {
-        if (!track.Uri.StartsWith("spotify:track:", StringComparison.Ordinal) ||
-            !SpotifyTrackLink.TryGetTrackId(track.Uri, out _))
-            throw new SpotifyException("Only a Spotify catalog track can be saved to Liked Songs.");
-        try
-        {
-            using var response = await SendAsync(HttpMethod.Put,
-                "me/library?uris=" + Uri.EscapeDataString(track.Uri), null, ct);
-        }
-        catch (SpotifyException ex) when (ex.StatusCode == HttpStatusCode.Forbidden)
-        {
-            throw new SpotifyException("Spotify refused to save the track. Forget account and Connect Spotify again to grant the Liked Songs permission (user-library-modify). If it still fails, check your Spotify app permissions.", HttpStatusCode.Forbidden);
         }
     }
 

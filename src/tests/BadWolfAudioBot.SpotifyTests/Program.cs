@@ -3,6 +3,8 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using BadWolfAudioBot.Spotify;
+using BadWolfAudioBot;
+using Microsoft.Data.Sqlite;
 
 static void Check(bool condition, string name)
 {
@@ -20,7 +22,9 @@ string auth = SpotifyOAuth.BuildAuthorizeUrl("test-client", verifier, "test-stat
 Check(auth.Contains("code_challenge=" + challenge) && auth.Contains("code_challenge_method=S256") &&
       auth.Contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8765%2Fcallback") &&
       !auth.Contains("client_secret") && !auth.Contains(verifier), "authorization URL contains only public PKCE challenge");
-Check(auth.Contains("user-library-modify"), "OAuth requests library write permission");
+Check(auth.Contains("playlist-read-private") && auth.Contains("playlist-modify-private") &&
+    auth.Contains("playlist-modify-public") && !auth.Contains("user-library-modify"),
+    "OAuth requests playlist permissions rather than Liked Songs permission");
 Check(SpotifyOAuth.ParseCallback("GET /callback?code=abc%2Bdef&state=state HTTP/1.1", "state")?["code"] == "abc+def", "callback decodes code");
 Check(SpotifyOAuth.ParseCallback("GET /callback?code=abc&state=wrong HTTP/1.1", "state") is null, "reject wrong OAuth state");
 Check(SpotifyOAuth.ParseCallback("GET /callback?code=abc&state=state&state=other HTTP/1.1", "state") is null, "reject duplicate callback fields");
@@ -141,16 +145,141 @@ Check(longName.Length <= 32 && !longName.Any(char.IsSurrogate) && longName.EndsW
     "nickname truncation never splits an emoji");
 Check(SpotifyPlayback.LimitText("Artist\n — Track", 32) == "Artist — Track",
     "nickname is a single line");
-string libraryUrl = "https://api.spotify.com/v1/me/library?uris=" + Uri.EscapeDataString(linkedUri);
-handler.Add(HttpMethod.Put, libraryUrl, (r,b) =>
+string musicDirectory = Path.Combine(Path.GetTempPath(), "BadWolfAudioBot.MusicTests", Guid.NewGuid().ToString("N"));
+try
 {
-    Check(b == "", "library URI is supplied as query parameter");
-    return Reply(HttpStatusCode.OK);
-});
-await api.SaveTrackAsync(playing.Track!, default);
-handler.Add(HttpMethod.Put, libraryUrl, (r,b) => Reply(HttpStatusCode.Forbidden));
-try { await api.SaveTrackAsync(playing.Track!, default); throw new Exception("Missing permission accepted"); }
-catch (SpotifyException ex) { Check(ex.Message.Contains("user-library-modify"), "library permission error asks for reauthorization"); }
+    var store = new DiscordMusicStore(Path.Combine(musicDirectory, "music.db"));
+    var caller = new DiscordRequestIdentity(ulong.MaxValue, 22, 33, 44, "alice", "Alice");
+    var other = caller with { InteractionId = 2, UserId = 45, Username = "bob" };
+    Check(store.BeginRequest(caller, "Alice's requested track") && !store.BeginRequest(caller, "duplicate"),
+        "persist play request once per Discord interaction");
+    store.CompleteRequest(caller.InteractionId, new PlayRequestOutcome { Track = playing.Track, Status = "accepted" });
+    Check(store.BeginRequest(other, "no matching track"), "persist second user request independently");
+    store.CompleteRequest(other.InteractionId, new PlayRequestOutcome { Status = "not_found" });
+    using (var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        { DataSource = store.DatabasePath, Pooling = false }.ToString()))
+    {
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT interaction_id, user_id, username, query, track_uri, status, requested_at_utc, completed_at_utc FROM play_requests ORDER BY user_id";
+        using var rows = cmd.ExecuteReader();
+        Check(rows.Read() && rows.GetString(0) == ulong.MaxValue.ToString() &&
+            rows.GetString(1) == "44" && rows.GetString(2) == "alice" &&
+            rows.GetString(3) == "Alice's requested track" && rows.GetString(4) == linkedUri &&
+            rows.GetString(5) == "accepted" && DateTimeOffset.Parse(rows.GetString(6)).Offset == TimeSpan.Zero &&
+            !rows.IsDBNull(7), "SQLite retains full request identity, query, resolved track and UTC timestamps");
+        Check(rows.Read() && rows.GetString(1) == "45" && rows.IsDBNull(4) &&
+            rows.GetString(5) == "not_found" && !rows.Read(), "SQLite persists unsuccessful requests without a fabricated track");
+    }
+
+    const string p1 = "1111111111111111111111", p2 = "2222222222222222222222",
+        p3 = "3333333333333333333333", p4 = "4444444444444444444444";
+    const string root = "https://api.spotify.com/v1/";
+    string PlaylistItems(string id, int offset = 0) => root + "playlists/" + id + "/items?limit=50&offset=" + offset;
+    string PlaylistWrite(string id) => root + "playlists/" + id + "/items";
+    object Row(string id, string name, string? description = null, string owner = "owner-A") =>
+        new { id, name, description, owner = new { id = owner } };
+    void Profile(string account = "account-A", string owner = "owner-A") =>
+        handler.Add(HttpMethod.Get, root + "me", (r,b) => Reply(HttpStatusCode.OK,
+            JsonSerializer.Serialize(new { account_id = account, id = owner })));
+    void ListPage(int offset, string? next, params object[] rows) =>
+        handler.Add(HttpMethod.Get, root + "me/playlists?limit=50&offset=" + offset, (r,b) =>
+            Reply(HttpStatusCode.OK, JsonSerializer.Serialize(new { items = rows, next })));
+    void Items(string id, bool contains, int offset = 0, string? next = null) =>
+        handler.Add(HttpMethod.Get, PlaylistItems(id, offset), (r,b) =>
+            Reply(HttpStatusCode.OK, JsonSerializer.Serialize(new
+            {
+                items = contains ? new[] { new { item = new { uri = linkedUri } } } : Array.Empty<object>(),
+                next
+            })));
+    void Create(string id, string expectedName, string userKey) =>
+        handler.Add(HttpMethod.Post, root + "me/playlists", (r,b) =>
+        {
+            using var json = JsonDocument.Parse(b);
+            Check(json.RootElement.GetProperty("name").GetString() == expectedName &&
+                !json.RootElement.GetProperty("public").GetBoolean() &&
+                json.RootElement.GetProperty("description").GetString() == "BadWolfAudioBot Discord user: " + userKey,
+                "create private playlist with caller display name and stable marker");
+            return Reply(HttpStatusCode.Created, JsonSerializer.Serialize(new { id }));
+        });
+    void Add(string id) =>
+        handler.Add(HttpMethod.Post, PlaylistWrite(id), (r,b) =>
+        {
+            using var json = JsonDocument.Parse(b);
+            Check(json.RootElement.GetProperty("uris")[0].GetString() == linkedUri, "add exact current catalog track URI");
+            return Reply(HttpStatusCode.Created);
+        });
+    void Remove(string id) =>
+        handler.Add(HttpMethod.Delete, PlaylistWrite(id), (r,b) =>
+        {
+            using var json = JsonDocument.Parse(b);
+            Check(json.RootElement.GetProperty("items")[0].GetProperty("uri").GetString() == linkedUri,
+                "remove only requested track URI using current /items endpoint");
+            return Reply(HttpStatusCode.OK);
+        });
+    Task<string> Change(DiscordRequestIdentity user, bool add, Action? check = null) =>
+        api.ChangePersonalPlaylistAsync(store, user, playing.Track!, add, check ?? (() => { }), default);
+
+    Profile(); ListPage(0, null);
+    Check((await Change(caller, false)).Contains("No playlist exists"), "unlike never creates a missing playlist");
+
+    Profile(); ListPage(0, null, Row(p3, "Alice", owner: "not-owner"));
+    Create(p1, "Alice", caller.UserKey); Items(p1, false); Add(p1);
+    Check((await Change(caller, true)).Contains("Added to playlist 'Alice'"), "like creates the correct owned playlist");
+    Check(new DiscordMusicStore(store.DatabasePath).GetPlaylistBindings("account-A")[caller.UserKey] == p1,
+        "playlist identity survives database reopening");
+
+    Profile(); ListPage(0, "next", Row(p3, "Alice", owner: "not-owner"));
+    ListPage(50, null, Row(p1, "Alice", "BadWolfAudioBot Discord user: 44"));
+    Items(p1, false, 0, "next"); Items(p1, true, 50);
+    Check((await Change(caller with { DisplayName = "Renamed" }, true)).Contains("Already in playlist"),
+        "pagination, duplicate prevention and nickname changes retain the same playlist");
+
+    Profile(); ListPage(0, null, Row(p1, "Alice", "BadWolfAudioBot Discord user: 44"));
+    Create(p2, "Alice", other.UserKey); Items(p2, false); Add(p2);
+    Check((await Change(other, true)).Contains("Added") &&
+        store.GetPlaylistBindings("account-A")[other.UserKey] == p2, "same display name cannot modify another user's playlist");
+
+    Profile(); ListPage(0, null, Row(p1, "Alice"), Row(p2, "Alice"));
+    Items(p1, true); Remove(p1);
+    Check((await Change(caller, false)).Contains("Removed from playlist 'Alice'"),
+        "unlike removes current track from mapped playlist only");
+    Profile(); ListPage(0, null, Row(p1, "Alice"), Row(p2, "Alice")); Items(p1, false);
+    Check((await Change(caller, false)).Contains("Not in playlist"), "repeat unlike does not issue another write");
+
+    var third = caller with { UserId = 46, DisplayName = "Charlie" };
+    Profile(); ListPage(0, null, Row(p3, "Charlie"));
+    Items(p3, false); Add(p3);
+    Check((await Change(third, true)).Contains("Added") && store.GetPlaylistBindings("account-A")[third.UserKey] == p3,
+        "adopt a unique, owned, unclaimed existing playlist without creating a duplicate");
+
+    Profile("account-B", "owner-B");
+    ListPage(0, null, Row(p1, "Alice"), Row(p4, "Alice", owner: "owner-B"));
+    Items(p4, true); Remove(p4);
+    Check((await Change(caller, false)).Contains("Removed") &&
+        store.GetPlaylistBindings("account-B")[caller.UserKey] == p4 &&
+        store.GetPlaylistBindings("account-A")[caller.UserKey] == p1, "bindings are scoped to immutable Spotify account IDs");
+
+    bool allowed = true;
+    Profile(); ListPage(0, null, Row(p1, "Alice"));
+    handler.Add(HttpMethod.Get, PlaylistItems(p1), (r,b) =>
+    {
+        allowed = false;
+        return Reply(HttpStatusCode.OK, """{"items":[],"next":null}""");
+    });
+    try
+    {
+        await Change(caller, true, () => { if (!allowed) throw new SpotifyException("Permission revoked"); });
+        throw new Exception("Revoked permission accepted");
+    }
+    catch (SpotifyException ex) { Check(ex.Message.Contains("Permission revoked"), "permission revocation during playlist lookup prevents write"); }
+
+    Profile(); handler.Add(HttpMethod.Get, root + "me/playlists?limit=50&offset=0", (r,b) => Reply(HttpStatusCode.Forbidden));
+    try { await Change(caller, true); throw new Exception("Missing playlist permission accepted"); }
+    catch (SpotifyException ex) { Check(ex.Message.Contains("playlist-modify-private"), "playlist permission failure requests renewed OAuth consent"); }
+    Check(handler.Remaining == 0, "playlist requests never use the Liked Songs endpoint");
+}
+finally { if (Directory.Exists(musicDirectory)) Directory.Delete(musicDirectory, true); }
 handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player", (r,b) =>
     Reply(HttpStatusCode.OK, """{"is_playing":true,"device":{"id":"other-device"},"item":{"uri":"spotify:track:0123456789ABCDEFGHIJKL"}}"""));
 try { await api.GetPlaybackAsync(default, "device1"); throw new Exception("Wrong device accepted"); }
@@ -161,7 +290,7 @@ Check((await api.GetPlaybackAsync(default, "device1", ignoreOtherDevice: true)).
     "passive presence never publishes another device's track");
 handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player", (r,b) => Reply(HttpStatusCode.NoContent));
 Check((await api.GetPlaybackAsync(default, "device1")).Track is null, "no current track is safe");
-Check(handler.Remaining == 0, "link and library requests use expected endpoints only");
+Check(handler.Remaining == 0, "track and playlist requests use expected endpoints only");
 
 var restored = new SpotifyApi(http, "test-client", saved, token => saved = token, diagnosticMessages.Add);
 handler.Add(HttpMethod.Post, "https://accounts.spotify.com/api/token", (r,b) =>
