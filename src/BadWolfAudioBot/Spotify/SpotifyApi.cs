@@ -160,6 +160,7 @@ internal sealed partial class SpotifyApi
     private readonly Action<string>? diagnostics;
     private string? refreshToken;
     private string? accessToken;
+    private HashSet<string>? grantedScopes;
     private DateTimeOffset expiresAt;
 
     internal SpotifyApi(HttpClient http, string clientId, string? refreshToken, Action<string?> saveRefreshToken,
@@ -262,6 +263,12 @@ internal sealed partial class SpotifyApi
         accessToken = nextAccess;
         expiresAt = DateTimeOffset.UtcNow.AddSeconds(seconds);
         string? scope = String(root, "scope");
+        // A refresh can omit scope, meaning the previous grant is unchanged.
+        // On startup with a saved token we may not know the actual scope set.
+        if (scope is not null)
+            grantedScopes = new HashSet<string>(scope.Split(' ', StringSplitOptions.RemoveEmptyEntries), StringComparer.Ordinal);
+        else if (grantType == "authorization_code")
+            grantedScopes = null;
         if (scope is null)
             Log("OAuth granted scopes: not included in this response.");
         else
@@ -279,6 +286,7 @@ internal sealed partial class SpotifyApi
     {
         saveRefreshToken(null);
         accessToken = refreshToken = null;
+        grantedScopes = null;
         expiresAt = default;
     }
 
@@ -296,7 +304,8 @@ internal sealed partial class SpotifyApi
             if (body is not null) request.Content = JsonContent.Create(body);
             string endpoint = path.Split('?')[0];
             if (endpoint.StartsWith("tracks/", StringComparison.Ordinal)) endpoint = "tracks/{id}";
-            if (endpoint.StartsWith("playlists/", StringComparison.Ordinal)) endpoint = "playlists/{id}/items";
+            if (endpoint.StartsWith("playlists/", StringComparison.Ordinal))
+                endpoint = endpoint.EndsWith("/items", StringComparison.Ordinal) ? "playlists/{id}/items" : "playlists/{id}";
             HttpResponseMessage response;
             try { response = await http.SendAsync(request, ct); }
             catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
@@ -315,11 +324,68 @@ internal sealed partial class SpotifyApi
             }
             using (response)
             {
-                var error = await ResponseErrorAsync(response, ct);
+                var error = response.StatusCode == HttpStatusCode.Forbidden
+                    ? await ForbiddenAsync(response, method, endpoint, ct)
+                    : await ResponseErrorAsync(response, ct);
                 Log($"{method} /v1/{endpoint}: {error.Message}");
                 throw error;
             }
         }
+    }
+
+    // Never echo raw Spotify messages, headers or IDs into logs or Discord.
+    // Recognize a small set of stable reason codes and scope failures; unknown
+    // errors retain their endpoint so the operator knows which stage failed.
+    private async Task<SpotifyException> ForbiddenAsync(HttpResponseMessage response, HttpMethod method,
+        string endpoint, CancellationToken ct)
+    {
+        string? required = endpoint switch
+        {
+            "me/playlists" when method == HttpMethod.Get => "playlist-read-private",
+            "playlists/{id}/items" when method == HttpMethod.Get => "playlist-read-private",
+            "me/player" when method == HttpMethod.Get => "user-read-playback-state",
+            "me/player/devices" => "user-read-playback-state",
+            _ when endpoint.StartsWith("me/player/", StringComparison.Ordinal) => "user-modify-playback-state",
+            _ => null
+        };
+        bool insufficient = response.Headers.WwwAuthenticate.Any(h =>
+            h.Parameter?.Contains("insufficient_scope", StringComparison.OrdinalIgnoreCase) == true);
+        string? reason = null;
+        try
+        {
+            using var json = await ReadJsonAsync(response, ct);
+            var root = json.RootElement;
+            var error = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out var value)
+                ? value : root;
+            reason = String(error, "reason") ?? String(root, "reason");
+            string? message = String(error, "message");
+            insufficient |= reason == "INSUFFICIENT_SCOPE" ||
+                message?.Contains("insufficient client scope", StringComparison.OrdinalIgnoreCase) == true ||
+                message?.Contains("insufficient scope", StringComparison.OrdinalIgnoreCase) == true;
+        }
+        catch (JsonException) { }
+        string prefix = $"Spotify HTTP 403 ({method} /v1/{endpoint}). ";
+        string advice;
+        if (insufficient || required is not null && grantedScopes is not null && !grantedScopes.Contains(required))
+            advice = (required is null ? "The authorization is missing a required permission." :
+                $"Required permission: {required}.") + " In Spotify API settings, choose Forget account, then Connect Spotify and grant the requested permissions.";
+        else
+            advice = reason switch
+            {
+                "PREMIUM_REQUIRED" => "Spotify Premium is required.",
+                "RESTRICTION_VIOLATED" => "Spotify rejected the operation due to a playback or content restriction.",
+                "NO_ACTIVE_DEVICE" => "There is no active Spotify Connect device. Start playback on the selected device.",
+                "DEVICE_NOT_CONTROLLABLE" => "The selected Spotify Connect device cannot be controlled.",
+                _ => endpoint switch
+                {
+                    "me/playlists" => "Spotify denied access to the playlist library. Reconnect Spotify to grant playlist-read-private. If it persists, check the app allowlist and Premium subscription.",
+                    "search" => "Spotify denied catalog search. Check the app's API access, allowlist and Premium subscription.",
+                    "playlists/{id}" => "Spotify denied access to this playlist's metadata. Some playlists are not accessible to Development Mode apps.",
+                    "me/player/play" => "Spotify denied starting playback. Check the selected device, Premium and whether this content is playable on the account.",
+                    _ => "Spotify refused access. Check Premium, the app allowlist, granted permissions and device restrictions."
+                }
+            };
+        return new SpotifyException(prefix + advice, HttpStatusCode.Forbidden);
     }
 
     private static async Task<SpotifyException> ResponseErrorAsync(HttpResponseMessage response, CancellationToken ct, JsonDocument? parsed = null)

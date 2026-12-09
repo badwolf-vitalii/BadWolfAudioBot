@@ -25,6 +25,7 @@ internal static class SpotifyOAuth
         {
             ["client_id"] = clientId, ["response_type"] = "code",
             ["redirect_uri"] = RedirectUri, ["scope"] = Scopes, ["state"] = state,
+            ["show_dialog"] = "true",
             ["code_challenge_method"] = "S256", ["code_challenge"] = CreateChallenge(verifier)
         });
 

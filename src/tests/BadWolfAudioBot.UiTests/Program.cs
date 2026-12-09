@@ -395,9 +395,20 @@ internal static class Program
             !DiscordPlaybackCommands.TryParse("repeat", null, null, null, null, "on", out _),
             "parse explicit playback modes and reject invalid choices");
         var menus = DiscordPlaybackCommands.BuildContextCommands();
-        Check(menus.Select(x => x.Name).SequenceEqual(new[] { "Toggle Shuffle", "Cycle Repeat", "Playback status" }),
-            "register three user context menu commands");
+        Check(menus.Select(x => x.Name).SequenceEqual(new[] { "Play / Resume", "Pause", "Next", "Previous", "Toggle Shuffle", "Cycle Repeat", "Playback status" }),
+            "register seven user context menu commands");
         foreach (var menu in menus) _ = menu.Build();
+        foreach (var (name, action) in new[]
+        {
+            ("Play / Resume", ChatPlaybackAction.Resume), ("Pause", ChatPlaybackAction.Pause),
+            ("Next", ChatPlaybackAction.Next), ("Previous", ChatPlaybackAction.Previous)
+        })
+        {
+            Check(DiscordPlaybackCommands.TryParseContext(name, 10, 10, out var transport) &&
+                transport == new ChatPlaybackRequest(action) &&
+                !DiscordPlaybackCommands.TryParseContext(name, 10, 11, out _),
+                "context transport maps only the bot target: " + name);
+        }
         Check(DiscordPlaybackCommands.TryParseContext("Toggle Shuffle", 10, 10, out var menuShuffle) &&
             menuShuffle == new ChatPlaybackRequest(ChatPlaybackAction.Shuffle) &&
             DiscordPlaybackCommands.TryParseContext("Cycle Repeat", 10, 10, out var menuRepeat) &&

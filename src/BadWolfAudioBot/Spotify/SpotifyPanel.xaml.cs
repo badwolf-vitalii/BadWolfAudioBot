@@ -701,7 +701,14 @@ public partial class SpotifyPanel : UserControl
                         device = await ExecuteDeviceCommandAsync(current, device, generation,
                             async (target, token) =>
                             {
-                                await current.PlayPlaylistAsync(playlist, target.Id, token, CheckPlaylistAccess);
+                                try
+                                {
+                                    await current.PlayPlaylistAsync(playlist, target.Id, token, CheckPlaylistAccess);
+                                }
+                                catch (SpotifyException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Forbidden)
+                                {
+                                    throw new SpotifyException($"Found playlist '{playlist.Name}', but playback was denied. {ex.Message}", ex.StatusCode);
+                                }
                                 if (outcome is not null) outcome.Status = "accepted";
                             }, ct, allowed);
                         EnsureDeviceGeneration(generation);

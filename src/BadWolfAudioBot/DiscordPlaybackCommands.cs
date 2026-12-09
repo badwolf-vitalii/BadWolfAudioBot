@@ -41,6 +41,10 @@ internal sealed class DiscordPlaybackCommands : IDisposable
 
     private static readonly (string Name, ChatPlaybackAction Action)[] ContextDefinitions =
     [
+        ("Play / Resume", ChatPlaybackAction.Resume),
+        ("Pause", ChatPlaybackAction.Pause),
+        ("Next", ChatPlaybackAction.Next),
+        ("Previous", ChatPlaybackAction.Previous),
         ("Toggle Shuffle", ChatPlaybackAction.Shuffle),
         ("Cycle Repeat", ChatPlaybackAction.Repeat),
         ("Playback status", ChatPlaybackAction.NowPlaying)

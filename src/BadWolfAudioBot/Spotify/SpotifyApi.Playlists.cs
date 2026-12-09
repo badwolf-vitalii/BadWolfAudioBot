@@ -127,8 +127,10 @@ internal sealed partial class SpotifyApi
 
         // Development-mode Spotify API allows at most 10 search results per
         // page. Use the first ranked page and require an actual name match.
+        // A failed library read must not silently fall back to a differently
+        // owned public playlist with the same name.
         using var searchResponse = await SendAsync(HttpMethod.Get,
-            "search?type=playlist&limit=10&q=" + Uri.EscapeDataString(name), null, ct);
+            "search?type=playlist&limit=10&q=" + Uri.EscapeDataString(name), null, ct, check);
         using var search = await ReadJsonAsync(searchResponse, ct);
         check();
         if (!search.RootElement.TryGetProperty("playlists", out var page))
@@ -211,7 +213,7 @@ internal sealed partial class SpotifyApi
         }
         catch (SpotifyException ex) when (ex.StatusCode == HttpStatusCode.Forbidden)
         {
-            throw new SpotifyException("Spotify refused playlist access. Forget account and Connect Spotify again to grant playlist-read-private, playlist-modify-private and playlist-modify-public. Check your Spotify app permissions if it still fails.", HttpStatusCode.Forbidden);
+            throw new SpotifyException(ex.Message + " Playlist editing requires playlist-read-private, playlist-modify-private and playlist-modify-public.", HttpStatusCode.Forbidden);
         }
     }
 

@@ -22,6 +22,7 @@ string auth = SpotifyOAuth.BuildAuthorizeUrl("test-client", verifier, "test-stat
 Check(auth.Contains("code_challenge=" + challenge) && auth.Contains("code_challenge_method=S256") &&
       auth.Contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8765%2Fcallback") &&
       !auth.Contains("client_secret") && !auth.Contains(verifier), "authorization URL contains only public PKCE challenge");
+Check(auth.Contains("show_dialog=true"), "explicit Connect requests a fresh OAuth consent dialog");
 Check(auth.Contains("playlist-read-private") && auth.Contains("playlist-modify-private") &&
     auth.Contains("playlist-modify-public") && !auth.Contains("user-library-modify"),
     "OAuth requests playlist permissions rather than Liked Songs permission");
@@ -441,6 +442,48 @@ try
     }
     catch (SpotifyException ex) { Check(ex.Message.Contains("Permission revoked"), "playlist playback rechecks permission immediately before API write"); }
     Check(handler.Remaining == 0, "playlist playback never enumerates public playlist contents or modifies playlists");
+
+    // Reproduce the distinct HTTP 403 stages of /playlist without exposing
+    // arbitrary response content or trying a different playlist/device.
+    handler.Add(HttpMethod.Get, root + "me/playlists?limit=50&offset=0", (r,b) =>
+        Reply(HttpStatusCode.Forbidden, """{"error":{"status":403,"message":"Insufficient client scope"}}"""));
+    try { await Named("Best Ukranian Music"); throw new Exception("Missing library scope accepted"); }
+    catch (SpotifyException ex)
+    {
+        Check(ex.StatusCode == HttpStatusCode.Forbidden && ex.Message.Contains("GET /v1/me/playlists") &&
+            ex.Message.Contains("playlist-read-private") && ex.Message.Contains("Forget account"),
+            "playlist library 403 identifies missing consent and renewal steps");
+    }
+
+    ListPage(0, null);
+    handler.Add(HttpMethod.Get, root + "search?type=playlist&limit=10&q=Public%20Rock", (r,b) =>
+        Reply(HttpStatusCode.Forbidden, """{"error":{"status":403,"message":"private response contents"}}"""));
+    try { await Named("Public Rock"); throw new Exception("Forbidden search accepted"); }
+    catch (SpotifyException ex)
+    {
+        Check(ex.Message.Contains("GET /v1/search") && ex.Message.Contains("catalog search") &&
+            !ex.Message.Contains("private response contents"), "catalog 403 identifies its stage without echoing raw response");
+    }
+
+    handler.Add(HttpMethod.Get, root + "playlists/" + p3, (r,b) =>
+        Reply(HttpStatusCode.Forbidden, """{"error":{"status":403,"message":"Forbidden"}}"""));
+    try { await Named(playlistLink); throw new Exception("Forbidden metadata accepted"); }
+    catch (SpotifyException ex)
+    {
+        Check(ex.Message.Contains("GET /v1/playlists/{id}") && ex.Message.Contains("metadata") &&
+            !ex.Message.Contains(p3), "playlist metadata refusal is distinct from item enumeration");
+    }
+
+    handler.Add(HttpMethod.Put, root + "me/player/play?device_id=device1", (r,b) =>
+        Reply(HttpStatusCode.Forbidden, """{"error":{"status":403,"reason":"RESTRICTION_VIOLATED","message":"private response contents"}}"""));
+    try { await api.PlayPlaylistAsync(publicPlaylist!, "device1", default); throw new Exception("Forbidden playback accepted"); }
+    catch (SpotifyException ex)
+    {
+        Check(ex.StatusCode == HttpStatusCode.Forbidden && ex.Message.Contains("PUT /v1/me/player/play") &&
+            ex.Message.Contains("playback or content restriction") && !ex.Message.Contains("private response contents"),
+            "playlist playback restriction is distinguished from search or library errors");
+    }
+    Check(handler.Remaining == 0, "403 responses do not trigger alternative playback or retries");
 
     // Exercise the migration on a database with the original 0.4.0 development schema.
     string legacyPath = Path.Combine(musicDirectory, "legacy.db");
