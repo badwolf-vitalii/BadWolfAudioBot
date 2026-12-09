@@ -129,7 +129,7 @@ internal static class TelegramTests
                 ]}
                 """);
         });
-        telegramHandler.Add(HttpMethod.Post, TelegramUrl + "sendMessage", (_, body) =>
+        telegramHandler.Add(HttpMethod.Post, TelegramUrl + "sendMessage", (request, body) =>
         {
             using var json = JsonDocument.Parse(body);
             Check(json.RootElement.GetProperty("chat_id").GetInt64() == UserId &&
