@@ -449,9 +449,9 @@ public partial class SpotifyPanel : UserControl
     {
         voiceToken.ThrowIfCancellationRequested();
         if (closing || api?.HasSession != true) return SpotifyPlayback.Empty;
-        if (busy) return null;
         if (browserNavigating || DeviceBox.SelectedItem is not SpotifyDevice device)
             return SpotifyPlayback.Empty;
+        if (busy) return null;
         var current = api;
         long generation = deviceGeneration;
         SpotifyPlayback? result = null;

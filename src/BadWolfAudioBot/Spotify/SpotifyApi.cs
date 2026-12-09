@@ -505,9 +505,10 @@ internal sealed class SpotifyApi
             throw new SpotifyException("The current track belongs to another Spotify Connect device. Select the intended device and start playback there.");
         }
         var track = root.TryGetProperty("item", out var item) ? ParseTrack(item) : null;
-        if (track is null) return SpotifyPlayback.Empty;
+        // Preserve the reported playback flag even for non-track/unknown media.
+        // Metadata consumers still clear the Discord display when Track is null.
         return new(track, True(root, "is_playing"), NonNegativeInt(root, "progress_ms"),
-            NonNegativeInt(item, "duration_ms"));
+            track is null ? null : NonNegativeInt(item, "duration_ms"));
     }
 
     private static SpotifyTrack? ParseTrack(JsonElement item)

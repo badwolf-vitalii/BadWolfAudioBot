@@ -409,6 +409,16 @@ internal static class Program
         withoutNickname.PublishAsync(state, default).GetAwaiter().GetResult();
         withoutNickname.RestoreAsync(default).GetAwaiter().GetResult();
         Check(nicknames.Last() is null, "cleanup removes temporary nickname if the bot had none");
+        permission = true;
+        Publish(state);
+        Publish(BadWolfAudioBot.Spotify.SpotifyPlayback.Empty);
+        Check(nicknames.Last() == "Original" && activities.Last() is null && !presentation.NeedsRestore,
+            "no publishable track restores the original display");
+        using var ended = new CancellationTokenSource();
+        ended.Cancel();
+        int before = nicknames.Count;
+        presentation.PublishAsync(state, ended.Token).GetAwaiter().GetResult();
+        Check(nicknames.Count == before && !presentation.NeedsRestore, "ended voice session never publishes metadata");
     }
 
     private static void RunStartupSpotifyTest()
