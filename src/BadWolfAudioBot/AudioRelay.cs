@@ -23,7 +23,7 @@ internal sealed class AudioRelay
 
     // Called from the UI thread: process-loopback activation is asynchronous.
     public async Task RunAsync(AudioSource source, SocketVoiceChannel channel, Action connected, CancellationToken stop,
-        AudioSource? localOutput = null, Action<string>? monitorStatus = null)
+        AudioSource? localOutput = null, Action<string>? monitorStatus = null, Action? stopping = null)
     {
         if (!source.IsDevice && (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348) || !source.IsSameWindow()))
             throw new InvalidOperationException("Application capture requires a supported Windows build and a still-open selected window.");
@@ -47,8 +47,10 @@ internal sealed class AudioRelay
         {
             disconnected.TrySetResult();
             if (!ct.IsCancellationRequested)
-                Fail(new RelayRecoveryException("Discord voice disconnected" +
-                    (ex is null ? "." : ": " + ex.GetType().Name + "."), ex));
+                Fail(DiscordRecoveryFaults.FatalVoice(ex)
+                    ? new InvalidOperationException($"Discord voice refused the connection (close {DiscordRecoveryFaults.CloseCode(ex)}). Check the voice dependencies and configuration.", ex)
+                    : new RelayRecoveryException("Discord voice disconnected" +
+                        (ex is null ? "." : ": " + ex.GetType().Name + "."), ex));
             return Task.CompletedTask;
         }
         try
@@ -62,10 +64,13 @@ internal sealed class AudioRelay
             try { voice = await channel.ConnectAsync(selfDeaf: true); }
             catch (Discord.Net.HttpException ex) when (ex.HttpCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.NotFound)
             { throw new InvalidOperationException("Discord refused access to the selected voice channel.", ex); }
+            catch (Exception ex) when (DiscordRecoveryFaults.FatalVoice(ex))
+            { throw new InvalidOperationException($"Discord voice refused the connection (close {DiscordRecoveryFaults.CloseCode(ex)}). Check the voice dependencies and configuration.", ex); }
             catch (Exception ex) when (!ct.IsCancellationRequested &&
-                ex is TimeoutException or OperationCanceledException or System.IO.IOException or
+                (ex is TimeoutException or OperationCanceledException or System.IO.IOException or
                     System.Net.Http.HttpRequestException or System.Net.Sockets.SocketException or
-                    System.Net.WebSockets.WebSocketException or Discord.Net.WebSocketClosedException)
+                    System.Net.WebSockets.WebSocketException or Discord.Net.WebSocketClosedException ||
+                    ex is Discord.Net.HttpException http && ((int)http.HttpCode >= 500 || (int)http.HttpCode == 429)))
             { throw new RelayRecoveryException("Voice connection failed: " + ex.GetType().Name + ".", ex); }
             voice.Disconnected += OnDisconnected;
             ct.ThrowIfCancellationRequested();
@@ -205,6 +210,7 @@ internal sealed class AudioRelay
         finally
         {
             session.Cancel();
+            stopping?.Invoke();
             Volatile.Write(ref peak, 0);
             if (capture is not null) await capture;
             if (monitor is not null) await monitor;

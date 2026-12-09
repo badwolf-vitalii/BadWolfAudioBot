@@ -9,6 +9,8 @@ public partial class SpotifyPanel
     private CancellationTokenSource? deviceRecoveryStop;
     private Task deviceRecoveryTask = Task.CompletedTask;
     private long lastDeviceDiscovery = System.Diagnostics.Stopwatch.GetTimestamp();
+    private SpotifyApi? blockedRecoveryApi;
+    private long blockedRecoveryGeneration;
 
     // This recovery is read-only and independent of the Discord relay. It
     // starts only for an explicitly selected (or previously saved) device.
@@ -17,7 +19,8 @@ public partial class SpotifyPanel
     private void RequestMissingDeviceRecovery()
     {
         if (closing || browserNavigating || deviceRecoveryStop is not null ||
-            api?.HasSession != true || preferredDevice is null || DeviceBox.SelectedItem is not null)
+            api?.HasSession != true || preferredDevice is null || DeviceBox.SelectedItem is not null ||
+            ReferenceEquals(blockedRecoveryApi, api) && blockedRecoveryGeneration == deviceGeneration)
             return;
         var stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
         deviceRecoveryStop = stop;
@@ -87,7 +90,13 @@ public partial class SpotifyPanel
                         DiagnosticLog.Write("Spotify recovery", "Discovery stopped: " + ex.GetType().Name + ".");
                     }
                 });
-                if (permanentFailure || !Current()) break;
+                if (permanentFailure)
+                {
+                    blockedRecoveryApi = current;
+                    blockedRecoveryGeneration = generation;
+                    break;
+                }
+                if (!Current()) break;
                 failures = Math.Min(6, failures + 1);
                 delay = TimeSpan.FromSeconds(Math.Min(60, 2 * (1 << failures)));
                 // Honor Spotify's explicit rate limit. Do not retry on a
@@ -103,7 +112,8 @@ public partial class SpotifyPanel
             stop.Dispose();
             // A navigation can finish while the old recovery is still
             // winding down. Its new generation may need a fresh discovery.
-            if (!permanentFailure && generation != deviceGeneration)
+            if (generation != deviceGeneration || !ReferenceEquals(api, current) ||
+                preferredDevice?.Id != original.Id)
                 RequestMissingDeviceRecovery();
         }
     }

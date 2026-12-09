@@ -523,7 +523,12 @@ public partial class SpotifyPanel : UserControl
         return selected;
     }
 
-    private async void Refresh_Click(object sender, RoutedEventArgs e) => await RunAsync(RefreshCoreAsync);
+    private async void Refresh_Click(object sender, RoutedEventArgs e)
+    {
+        blockedRecoveryApi = null;
+        await RunAsync(RefreshCoreAsync);
+        RequestMissingDeviceRecovery();
+    }
 
     private async Task RefreshCoreAsync(CancellationToken ct)
     {

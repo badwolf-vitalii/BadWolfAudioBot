@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     private CancellationTokenSource? streamStop;
     private RelayAttempt? streamAttempt;
     private bool recovering, relayCleanupFailed;
+    private string? gatewayRecoveryFatal;
     private AudioRelay? relay;
     private StreamDiagnostics? lastDiagnostics;
     private readonly CancellationTokenSource shutdown = new();
@@ -221,6 +222,8 @@ public partial class MainWindow : Window
         string label, foreground, background;
         if (streamStop?.IsCancellationRequested == true || closing)
             (label, foreground, background) = ("STOPPING", "WarningBrush", "ReviewBadgeBrush");
+        else if (relayCleanupFailed || gatewayRecoveryFatal is not null)
+            (label, foreground, background) = ("FAILED", "WarningBrush", "ReviewBadgeBrush");
         else if (recovering || streamStop is not null && !online)
             (label, foreground, background) = ("RECOVERING", "WarningBrush", "ReviewBadgeBrush");
         else if (streaming && online)
@@ -250,7 +253,8 @@ public partial class MainWindow : Window
         DeviceMode.IsEnabled = SourceBox.IsEnabled = RefreshSourcesButton.IsEnabled = idle;
         StreamQualityBox.IsEnabled = idle;
         WindowMode.IsEnabled = TestWindowAudioButton.IsEnabled = idle && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348);
-        StartButton.IsEnabled = idle && connected && !relayCleanupFailed && client!.ConnectionState == ConnectionState.Connected;
+        StartButton.IsEnabled = idle && connected && !relayCleanupFailed && gatewayRecoveryFatal is null &&
+            client!.ConnectionState == ConnectionState.Connected;
         StopButton.IsEnabled = streamStop is { IsCancellationRequested: false } && !closing;
         UpdateConnectionBadge();
         UpdateMonitorControls();
@@ -280,9 +284,11 @@ public partial class MainWindow : Window
                 await previous;
                 await DisconnectAsync();
                 relayCleanupFailed = false;
+                gatewayRecoveryFatal = null;
                 StatusText.Text = "Bot disconnected.";
                 return;
             }
+            gatewayRecoveryFatal = null;
             token = TokenBox.Password.Trim();
             if (token.Length == 0) { StatusText.Text = "Enter your Discord bot token."; return; }
             NativeVoiceDependencies.Validate(AppContext.BaseDirectory);
@@ -344,6 +350,16 @@ public partial class MainWindow : Window
                 Post(() =>
                 {
                     if (client != socket || closing || busy) return;
+                    if (DiscordRecoveryFaults.FatalGateway(ex))
+                    {
+                        gatewayRecoveryFatal = $"Discord gateway refused the connection (close {DiscordRecoveryFaults.CloseCode(ex)}). Check the bot token, intents and configuration, then reconnect.";
+                        streaming = recovering = false;
+                        streamStop?.Cancel();
+                        DiagnosticLog.Write("Recovery", gatewayRecoveryFatal);
+                        StatusText.Text = gatewayRecoveryFatal;
+                        UpdateControls();
+                        return;
+                    }
                     if (streamStop is { IsCancellationRequested: false })
                     {
                         if (affected is not null && ReferenceEquals(streamAttempt, affected))
@@ -652,7 +668,8 @@ public partial class MainWindow : Window
 
     private async void Start_Click(object sender, RoutedEventArgs e)
     {
-        if (busy || streamStop is not null || closing || relayCleanupFailed || client?.ConnectionState != ConnectionState.Connected) return;
+        if (busy || streamStop is not null || closing || relayCleanupFailed || gatewayRecoveryFatal is not null ||
+            client?.ConnectionState != ConnectionState.Connected) return;
         if (SourceBox.SelectedItem is not AudioSource source || ChannelBox.SelectedItem is not SocketVoiceChannel channel)
         {
             StatusText.Text = "Select an audio source and a voice channel first.";
@@ -672,7 +689,8 @@ public partial class MainWindow : Window
             "All audio played on this device may be transmitted, including private calls and notifications. Start sharing it?",
             "Share playback device", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         // The confirmation dialog pumps the dispatcher; recheck intent after it closes.
-        if (busy || closing || streamStop is not null || client?.ConnectionState != ConnectionState.Connected) return;
+        if (busy || closing || streamStop is not null || relayCleanupFailed || gatewayRecoveryFatal is not null ||
+            client?.ConnectionState != ConnectionState.Connected) return;
         operation = StreamAsync(source, channel, localOutput);
         await operation;
     }
@@ -824,7 +842,14 @@ public partial class MainWindow : Window
                     {
                         if (!closing && ReferenceEquals(relay, activeRelay))
                             LocalMonitorStatus.Text = message;
-                    }));
+                    }), stopping: () =>
+                    {
+                        // Revoke voice-session commands before disposing the
+                        // sender, rather than after slow transport cleanup.
+                        streaming = false;
+                        attempt.End();
+                        UpdateControls();
+                    });
                 }
                 catch (Exception ex) when (attempt.Interruption is not null &&
                     ex is not RelayCleanupException && !stop.IsCancellationRequested)
@@ -866,7 +891,7 @@ public partial class MainWindow : Window
                 DiagnosticLog.Write("Recovery", message);
                 UpdateControls();
             }, stop.Token);
-            StatusText.Text = "Streaming stopped.";
+            StatusText.Text = gatewayRecoveryFatal ?? "Streaming stopped.";
             DiagnosticLog.Write("Recovery", "Streaming intent cancelled; no further recovery.");
         }
         catch (Exception ex)

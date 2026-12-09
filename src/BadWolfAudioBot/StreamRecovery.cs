@@ -86,3 +86,19 @@ internal static class StreamRecovery
         }
     }
 }
+
+// Recognize protocol/configuration errors without treating every network
+// failure as permanent. The same close code has different meanings on
+// gateway and voice connections (notably 4014).
+internal static class DiscordRecoveryFaults
+{
+    internal static int? CloseCode(Exception? error)
+    {
+        for (var current = error; current is not null; current = current.InnerException)
+            if (current is Discord.Net.WebSocketClosedException closed) return closed.CloseCode;
+        return null;
+    }
+
+    internal static bool FatalGateway(Exception? error) => CloseCode(error) is 4004 or 4010 or 4011 or 4012 or 4013 or 4014;
+    internal static bool FatalVoice(Exception? error) => CloseCode(error) is 4004 or 4016 or 4017;
+}
