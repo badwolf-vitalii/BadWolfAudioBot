@@ -270,7 +270,7 @@ public partial class MainWindow : Window
             });
             client = socket;
             playbackCommands = new DiscordPlaybackCommands(socket, (interaction, request) =>
-                Dispatcher.InvokeAsync(new Func<Task<string>>(() =>
+                Dispatcher.InvokeAsync(new Func<Task<ChatPlaybackReply>>(() =>
                     ExecuteDiscordPlaybackAsync(socket, interaction, request))).Task.Unwrap());
             socket.Log += entry =>
             {
@@ -406,7 +406,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private Task<string> ExecuteDiscordPlaybackAsync(DiscordSocketClient socket,
+    private Task<ChatPlaybackReply> ExecuteDiscordPlaybackAsync(DiscordSocketClient socket,
         SocketInteraction interaction, ChatPlaybackRequest request)
     {
         // Re-evaluate the live voice session before each outgoing playback command,
@@ -425,14 +425,14 @@ public partial class MainWindow : Window
         }
 
         if (!Allowed() || streamStop is null)
-            return Task.FromResult("Playback commands must be enabled in BadWolfAudioBot. Join the bot's active voice channel first.");
+            return Task.FromResult<ChatPlaybackReply>("Playback commands must be enabled in BadWolfAudioBot. Join the bot's active voice channel first.");
         // Volume is relay-local and does not require Spotify authorization.
         // The dispatcher serializes updates with the desktop slider.
         if (DiscordPlaybackCommands.IsVolumeCommand(request.Action))
-            return Task.FromResult(ApplyStreamVolumeCommand(request));
+            return Task.FromResult<ChatPlaybackReply>(ApplyStreamVolumeCommand(request));
         var caller = socket.GetGuild(interaction.GuildId!.Value)?.GetUser(interaction.User.Id);
         if (caller is null || activeChannelId is not ulong channelId)
-            return Task.FromResult("Playback commands are not available in this voice session.");
+            return Task.FromResult<ChatPlaybackReply>("Playback commands are not available in this voice session.");
         var identity = new DiscordRequestIdentity(interaction.Id, interaction.GuildId.Value, channelId,
             caller.Id, caller.Username, caller.DisplayName);
         DiscordRequestIdentity? playlistOwner = null;
@@ -442,7 +442,7 @@ public partial class MainWindow : Window
             // nickname or require the target to be in the active voice channel.
             var target = (interaction as SocketSlashCommand)?.Data.Options.FirstOrDefault(x => x.Name == "user")?.Value as IUser;
             if (target is null || target.Id != targetId || target.IsBot)
-                return Task.FromResult("Select a Discord member using the user option.");
+                return Task.FromResult<ChatPlaybackReply>("Select a Discord member using the user option.");
             var guildUser = socket.GetGuild(interaction.GuildId.Value)?.GetUser(targetId) ?? target as SocketGuildUser;
             playlistOwner = identity with { UserId = targetId, Username = target.Username,
                 DisplayName = guildUser?.DisplayName ?? target.Username };

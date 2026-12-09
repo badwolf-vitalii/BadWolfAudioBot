@@ -7,7 +7,7 @@ using System.Text.Json;
 
 namespace BadWolfAudioBot.Spotify;
 
-internal sealed class SpotifyException(string message, HttpStatusCode? statusCode = null, TimeSpan? retryAfter = null) : Exception(message)
+internal class SpotifyException(string message, HttpStatusCode? statusCode = null, TimeSpan? retryAfter = null) : Exception(message)
 {
     internal HttpStatusCode? StatusCode { get; } = statusCode;
     internal TimeSpan? RetryAfter { get; } = retryAfter;

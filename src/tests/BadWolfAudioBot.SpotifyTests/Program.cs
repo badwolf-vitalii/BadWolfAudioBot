@@ -406,9 +406,11 @@ try
 
     ListPage(0, null, Row(p1, "Rock Mix"), Row(p2, "Rock Mix"));
     try { await Named("Rock Mix"); throw new Exception("Ambiguous name accepted"); }
-    catch (SpotifyException ex)
+    catch (SpotifyPlaylistChoiceException ex)
     {
-        Check(ex.Message.Contains("Several matching playlists") &&
+        Check(ex.Candidates.Select(p => p.Id).SequenceEqual(new[] { p1, p2 }) &&
+            ex.Message.Contains("1. Rock Mix") && ex.Message.Contains("2. Rock Mix") &&
+            ex.Message.Contains("Several matching playlists") &&
             ex.Message.Contains("https://open.spotify.com/playlist/" + p1) &&
             ex.Message.Contains("https://open.spotify.com/playlist/" + p2), "ambiguous library name returns exact links instead of guessing");
     }

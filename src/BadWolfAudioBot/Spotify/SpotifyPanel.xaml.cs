@@ -587,12 +587,17 @@ public partial class SpotifyPanel : UserControl
 
     // Both local and Discord commands use the same operation gate and device
     // recovery; remote commands cannot choose an unrelated device automatically.
-    internal async Task<string> ExecuteChatCommandAsync(ChatPlaybackRequest request, Func<bool> allowed,
+    internal async Task<ChatPlaybackReply> ExecuteChatCommandAsync(ChatPlaybackRequest request, Func<bool> allowed,
         CancellationToken voiceSessionToken, DiscordRequestIdentity? identity = null,
         DiscordRequestIdentity? playlistOwner = null)
     {
         if ((request.Action is ChatPlaybackAction.Like or ChatPlaybackAction.Unlike or ChatPlaybackAction.Playlist) && identity is null)
             return "A Discord user identity is required for playlist commands.";
+        // A button is authorized only for the original live voice session
+        // and Spotify authorization/device selection.
+        if (request.Selection is { } selection &&
+            (request.Action != ChatPlaybackAction.Playlist || !selection.IsCurrent()))
+            return "This playlist selection has expired because the voice session or Spotify connection changed. Run /playlist again.";
         if (request.Action == ChatPlaybackAction.Playlist &&
             ((request.PlaylistUserId.HasValue && playlistOwner?.UserId != request.PlaylistUserId) ||
              (request.PlaylistUserId.HasValue && request.PlaylistName is not null) ||
@@ -623,7 +628,7 @@ public partial class SpotifyPanel : UserControl
             DiagnosticLog.Write("Music history", $"Could not record request: {ex.GetType().Name}.");
         }
 
-        string response;
+        ChatPlaybackReply response;
         try
         {
             response = await ExecuteChatCommandCoreAsync(request, allowed, voiceSessionToken, identity, playlistOwner, outcome);
@@ -640,10 +645,10 @@ public partial class SpotifyPanel : UserControl
                 }
             }
         }
-        return historyError ? response + "\nWarning: local playback history could not be saved." : response;
+        return historyError ? response with { Text = response.Text + "\nWarning: local playback history could not be saved." } : response;
     }
 
-    private async Task<string> ExecuteChatCommandCoreAsync(ChatPlaybackRequest request, Func<bool> allowed,
+    private async Task<ChatPlaybackReply> ExecuteChatCommandCoreAsync(ChatPlaybackRequest request, Func<bool> allowed,
         CancellationToken voiceSessionToken, DiscordRequestIdentity? identity, DiscordRequestIdentity? playlistOwner,
         PlayRequestOutcome? outcome)
     {
@@ -658,6 +663,7 @@ public partial class SpotifyPanel : UserControl
             return "Enter a non-empty song title of at most 500 characters.";
 
         string result = "Spotify command failed. Check the desktop controller.";
+        PlaylistChoiceOffer? offer = null;
         await RunAsync(async shutdownToken =>
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(shutdownToken, voiceSessionToken);
@@ -681,13 +687,39 @@ public partial class SpotifyPanel : UserControl
                     {
                         EnsureDeviceGeneration(generation);
                         CheckPlaybackAllowed(allowed, ct);
+                        if (request.Selection is { } selected && !selected.IsCurrent())
+                            throw new SpotifyException("This playlist selection has expired. Run /playlist again.");
                     }
                     CheckPlaylistAccess();
                     var member = playlistOwner ?? identity!;
                     StatusText.Text = "Resolving Spotify playlist…";
-                    var playlist = request.PlaylistName is string name
-                        ? await current.ResolveNamedPlaylistAsync(name, CheckPlaylistAccess, ct)
-                        : await current.ResolvePersonalPlaylistAsync(musicStore, member, CheckPlaylistAccess, ct);
+                    SpotifyPlaylist? playlist;
+                    try
+                    {
+                        // A button selects the exact trusted result from the
+                        // prior search, with no second metadata/catalog lookup.
+                        playlist = request.Selection is { } chosen ? chosen.Playlist :
+                            request.PlaylistName is string name
+                                ? await current.ResolveNamedPlaylistAsync(name, CheckPlaylistAccess, ct)
+                                : await current.ResolvePersonalPlaylistAsync(musicStore, member, CheckPlaylistAccess, ct);
+                    }
+                    catch (SpotifyPlaylistChoiceException ex)
+                    {
+                        CheckPlaylistAccess();
+                        string selectedDeviceId = device.Id;
+                        // Evaluated only on this WPF dispatcher by a subsequent
+                        // command. No stale buttons may cross a voice session,
+                        // account reconnect, navigation or device change.
+                        offer = new PlaylistChoiceOffer(ex.Candidates, () =>
+                            !closing && !voiceSessionToken.IsCancellationRequested && ReferenceEquals(api, current) &&
+                            !browserNavigating && deviceGeneration == generation &&
+                            (DeviceBox.SelectedItem as SpotifyDevice)?.Id == selectedDeviceId);
+                        if (outcome is not null) outcome.Status = "rejected";
+                        result = ex.Message.Replace("Use /playlist name: with a Spotify playlist link:",
+                            "Select a playlist using the buttons below (or use its Spotify link):");
+                        StatusText.Text = "Several matching playlists found. Awaiting selection in Discord.";
+                        return;
+                    }
                     if (outcome is not null) outcome.Playlist = playlist;
                     CheckPlaylistAccess();
                     if (playlist is null)
@@ -809,7 +841,7 @@ public partial class SpotifyPanel : UserControl
                 StatusText.Text = result;
             }
         });
-        return result;
+        return new ChatPlaybackReply(result, offer);
     }
 
     internal Task CloseAsync() => closeTask ??= CloseCoreAsync();

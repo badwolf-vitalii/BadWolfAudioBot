@@ -11,6 +11,21 @@ internal sealed record SpotifyPlaylist(string Id, string Name, string? Descripti
     internal string Link => "https://open.spotify.com/playlist/" + Id;
 }
 
+// Preserve structured candidates across the Spotify/Discord boundary.
+internal sealed class SpotifyPlaylistChoiceException : SpotifyException
+{
+    internal IReadOnlyList<SpotifyPlaylist> Candidates { get; }
+
+    internal SpotifyPlaylistChoiceException(IEnumerable<SpotifyPlaylist> candidates)
+        : base("Several matching playlists found. Use /playlist name: with a Spotify playlist link:\n" +
+            string.Join("\n", candidates.Take(5).Select((p, i) =>
+                $"{i + 1}. {SpotifyPlayback.LimitText(p.Name, 90)}" +
+                (string.IsNullOrWhiteSpace(p.OwnerName) ? "" : $" — {SpotifyPlayback.LimitText(p.OwnerName, 60)}") + $" — {p.Link}")))
+    {
+        Candidates = candidates.Take(5).ToArray();
+    }
+}
+
 internal sealed partial class SpotifyApi
 {
     private const string PlaylistMarker = "BadWolfAudioBot Discord user: ";
@@ -89,10 +104,7 @@ internal sealed partial class SpotifyApi
         if (matches.Count == 0)
             matches = candidates.Where(p => p.Name.Contains(name, StringComparison.OrdinalIgnoreCase)).ToList();
         if (matches.Count <= 1) return matches.SingleOrDefault();
-        string choices = string.Join("\n", matches.Take(5).Select(p =>
-            $"- {SpotifyPlayback.LimitText(p.Name, 90)}" +
-            (string.IsNullOrWhiteSpace(p.OwnerName) ? "" : $" — {SpotifyPlayback.LimitText(p.OwnerName, 60)}") + $" — {p.Link}"));
-        throw new SpotifyException("Several matching playlists found. Use /playlist name: with a Spotify playlist link:\n" + choices);
+        throw new SpotifyPlaylistChoiceException(matches);
     }
 
     internal async Task<SpotifyPlaylist?> ResolveNamedPlaylistAsync(string input, Action check, CancellationToken ct)
