@@ -53,7 +53,7 @@ internal static class Program
             var slider = Find<Slider>(window, "VolumeSlider");
             var level = Find<ProgressBar>(window, "LevelBar");
 
-            Check(typeof(MainWindow).Assembly.GetName().Version?.ToString(3) == "0.3.0",
+            Check(typeof(MainWindow).Assembly.GetName().Version?.ToString(3) == "0.4.0",
                 "application assembly version");
             Check(window.Icon is BitmapSource { PixelWidth: >= 16, PixelHeight: >= 16 },
                 "custom WPF window icon loaded");
@@ -150,7 +150,7 @@ internal static class Program
             LayoutAt(1000);
             Check(ReferenceEquals(start.Parent, streamControls) && ReferenceEquals(stop.Parent, streamControls),
                 "streaming controls belong to the common header");
-            Check(header.ActualHeight <= 48 && version.Text == "v0.3.0", "single compact header row at normal width");
+            Check(header.ActualHeight <= 48 && version.Text == "v0.4.0", "single compact header row at normal width");
             CheckHeaderBounds();
             LayoutAt(580);
             Check(headerTabs.ActualWidth >= 192 && header.ActualHeight > 48 &&

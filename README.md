@@ -2,7 +2,7 @@
 
 # BadWolfAudioBot
 
-**Version 0.3.0** · Windows x64 · .NET 8 / Visual Studio 2022
+**Version 0.4.0** · Windows x64 · .NET 8 / Visual Studio 2022
 
 A Windows desktop application and Discord bot that streams real-time audio from selected playback devices or applications to Discord voice channels.
 
@@ -10,10 +10,11 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 
 - Application / Window: capture the selected window's audio process tree, not an individual browser tab. For BadWolfAudioBot's own main window, the embedded browser's process root is resolved from WebView2 at stream start. Stops if the selected window or audio process closes.
 - Output device: capture an active playback endpoint, including headphones and speakers. All audio on it can be shared, including notifications and calls; avoid feedback.
-- Modern WPF interface with light and dark themes, a compact header, a custom Windows application icon, a connection/streaming indicator, and always-visible start/stop controls. Theme selection and streaming volume (including mute) are remembered between normal application restarts. On closing, the current volume is saved locally.
+- Modern WPF interface with light and dark themes, a compact header, a custom Windows application icon, a connection/streaming indicator, and always-visible start/stop controls. Theme, streaming and local-monitor volumes (including mute), selected Discord server/channel, selected capture mode and endpoint IDs, and the optional Discord command permission are remembered between normal application restarts.
 - Bot token is remembered after a successful connection using Windows DPAPI (current-user scope), not plaintext. Use **Forget token** while disconnected to remove the locally saved credential.
 - 48 kHz stereo PCM with bounded buffering, silence on underrun and Opus transmission.
-- No microphone, recording, virtual audio cable or FFmpeg. Spotify personal playback controls do not start audio capture. Only share audio you have permission to transmit.
+- Optional Discord slash commands for Spotify playback, direct track links, Liked Songs, current-track progress and relay volume; live track nickname and Listening activity during streaming.
+- Independent Discord streaming and local-monitor volume with optional monitoring of a dedicated output-device source. No microphone, recording or FFmpeg; a separately installed virtual audio cable is optional for isolated endpoint routing. Spotify personal playback controls do not start audio capture. Only share audio you have permission to transmit.
 
 ## Requirements
 
@@ -26,7 +27,7 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 ## Setup
 
 1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
-2. Install it to your server with View Channel, Connect and Speak permissions in the desired channel.
+2. Install it to your server with View Channel, Connect and Speak permissions in the desired channel. Include the `applications.commands` scope for slash commands and grant Change Nickname for automatic track nicknames.
 3. Open src/BadWolfAudioBot.sln in Visual Studio or run:
 
        dotnet build src/BadWolfAudioBot.sln -c Release
@@ -58,7 +59,7 @@ Run the PCM buffer, UDP lifecycle and settings smoke tests (uses localhost only,
 
     dotnet run --project src/tests/BadWolfAudioBot.AudioTests -c Release
 
-On Windows x64, run the WPF theme, tab-state and credential UI smoke tests:
+On Windows x64, run the WPF theme, tab-state, saved preferences, responsive layout, Discord command and metadata lifecycle UI smoke tests:
 
     dotnet run --project src/tests/BadWolfAudioBot.UiTests -c Release
 
@@ -73,7 +74,7 @@ On Windows x64, also verify that all three native libraries actually load and ex
 
 The outgoing PCM stream is paced by the app; the UDP transport drains in-flight sends before shutdown. Manual Windows smoke tests: verify application isolation, device audio, silence, volume, stopping, closing a source window, disconnecting the bot, unplugging a device and sustained audio playback.
 
-The initial source prototype requires Windows end-to-end testing with a real bot. Compilation alone does not establish voice interoperability.
+End-to-end testing with a real bot and an authorized Spotify account is still required to verify live voice interoperability, nickname permissions, activity and playback commands. The automated tests use local or mocked services.
 
 ## Spotify tab
 
