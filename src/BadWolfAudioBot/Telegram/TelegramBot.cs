@@ -215,7 +215,12 @@ internal static class TelegramPolling
                     // If the reply itself fails, do not repeat the library write.
                     offset = update.Id + 1;
                     if (reply is not null && update.Message is { } target)
-                        await client.SendMessageAsync(target.ChatId, reply, ct);
+                    {
+                        try { await client.SendMessageAsync(target.ChatId, reply, ct); }
+                        // A recipient can block the bot or delete a chat after
+                        // sending a message. Do not stop other users' polling.
+                        catch (TelegramApiException ex) when (ex.Code is 400 or 403) { }
+                    }
                 }
             }
             catch (TelegramApiException ex) when (ex.IsPermanent) { throw; }

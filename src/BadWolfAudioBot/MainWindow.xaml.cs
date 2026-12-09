@@ -59,6 +59,7 @@ public partial class MainWindow : Window
         LoadPreferences();
         spotifyPanel = spotifyPanelOverride ?? new Spotify.SpotifyPanel(spotifyStore ?? new Spotify.SettingsStore());
         SpotifyHost.Content = spotifyPanel;
+        LoadTelegramPreferences();
         UpdateControls();
     }
 
@@ -72,6 +73,7 @@ public partial class MainWindow : Window
         RefreshSources();
         UpdateControls();
         meter.Start();
+        StartSavedTelegram();
     }
 
     private void LoadPreferences()
@@ -806,11 +808,13 @@ public partial class MainWindow : Window
         streamStop?.Cancel();
         UpdateControls();
         StatusText.Text = "Closing…";
+        Task telegramClose = StopTelegramAsync();
         Task spotifyClose = spotifyPanel.CloseAsync();
         try { await operation; await DisconnectAsync(); }
         catch { }
         finally
         {
+            try { await telegramClose; } catch { }
             try { await spotifyClose; } catch { }
             meter.Stop(); shutdown.Dispose();
             allowClose = true;
