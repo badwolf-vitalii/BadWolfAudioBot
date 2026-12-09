@@ -12,6 +12,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using BadWolfAudioBot;
+using Microsoft.Data.Sqlite;
 
 internal static class Program
 {
@@ -53,7 +54,7 @@ internal static class Program
             var slider = Find<Slider>(window, "VolumeSlider");
             var level = Find<ProgressBar>(window, "LevelBar");
 
-            Check(typeof(MainWindow).Assembly.GetName().Version?.ToString(3) == "0.4.0",
+            Check(typeof(MainWindow).Assembly.GetName().Version?.ToString(3) == "0.5.0",
                 "application assembly version");
             Check(window.Icon is BitmapSource { PixelWidth: >= 16, PixelHeight: >= 16 },
                 "custom WPF window icon loaded");
@@ -150,7 +151,7 @@ internal static class Program
             LayoutAt(1000);
             Check(ReferenceEquals(start.Parent, streamControls) && ReferenceEquals(stop.Parent, streamControls),
                 "streaming controls belong to the common header");
-            Check(header.ActualHeight <= 48 && version.Text == "v0.4.0", "single compact header row at normal width");
+            Check(header.ActualHeight <= 48 && version.Text == "v0.5.0", "single compact header row at normal width");
             CheckHeaderBounds();
             LayoutAt(580);
             Check(headerTabs.ActualWidth >= 192 && header.ActualHeight > 48 &&
@@ -360,17 +361,78 @@ internal static class Program
     private static void CheckDiscordCommands()
     {
         var builders = DiscordPlaybackCommands.BuildCommands();
-        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "like", "nowplaying", "stop", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
-            "all eleven Discord slash commands");
+        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "playlist", "like", "unlike", "nowplaying", "shuffle", "repeat", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
+            "all fourteen Discord slash commands");
+        Check(!DiscordPlaybackCommands.TryParse("stop", null, out _) &&
+            DiscordPlaybackCommands.IsRetiredCommand("stop", Discord.ApplicationCommandType.Slash) &&
+            !DiscordPlaybackCommands.IsRetiredCommand("stop", Discord.ApplicationCommandType.User) &&
+            !DiscordPlaybackCommands.IsRetiredCommand("pause", Discord.ApplicationCommandType.Slash),
+            "retire only the obsolete stop slash command");
         Check(builders[0].Options.Count == 1 && builders[0].Options[0].Name == "song" &&
             builders[0].Options[0].IsRequired == true && builders[0].Options[0].MaxLength == 500,
             "required song argument");
+        var playlistOptions = builders.Single(b => b.Name == "playlist").Options;
+        Check(playlistOptions.Count == 2 && playlistOptions[0].Name == "user" &&
+            playlistOptions[0].Type == Discord.ApplicationCommandOptionType.User &&
+            playlistOptions[0].IsRequired != true && playlistOptions[1].Name == "name" &&
+            playlistOptions[1].Type == Discord.ApplicationCommandOptionType.String && playlistOptions[1].IsRequired != true,
+            "playlist has native Discord member mention and optional name arguments");
+        Check(DiscordPlaybackCommands.TryParse("playlist", null, out var own) &&
+            own == new ChatPlaybackRequest(ChatPlaybackAction.Playlist), "parse own playlist");
+        Check(DiscordPlaybackCommands.TryParse("playlist", null, null, 123, null, out var member) &&
+            member == new ChatPlaybackRequest(ChatPlaybackAction.Playlist, PlaylistUserId: 123), "parse mentioned user playlist");
+        Check(DiscordPlaybackCommands.TryParse("playlist", null, null, null, "  Rock Mix  ", out var named) &&
+            named == new ChatPlaybackRequest(ChatPlaybackAction.Playlist, PlaylistName: "Rock Mix") &&
+            !DiscordPlaybackCommands.TryParse("playlist", null, null, 123, "Rock Mix", out _) &&
+            !DiscordPlaybackCommands.TryParse("playlist", null, null, null, " ", out _) &&
+            !DiscordPlaybackCommands.TryParse("playlist", null, null, null, new string('x', 251), out _),
+            "parse playlist name and reject conflicting or invalid arguments");
+        var shuffleOptions = builders.Single(b => b.Name == "shuffle").Options;
+        var repeatOptions = builders.Single(b => b.Name == "repeat").Options;
+        Check(shuffleOptions.Count == 1 && shuffleOptions[0].Name == "state" && shuffleOptions[0].Choices.Count == 3 &&
+            repeatOptions.Count == 1 && repeatOptions[0].Name == "mode" && repeatOptions[0].Choices.Count == 4,
+            "shuffle and repeat offer native Discord mode choices");
+        Check(DiscordPlaybackCommands.TryParse("shuffle", null, out var toggleShuffle) &&
+            toggleShuffle == new ChatPlaybackRequest(ChatPlaybackAction.Shuffle), "parse shuffle toggle");
+        Check(DiscordPlaybackCommands.TryParse("repeat", null, null, null, null, "context", out var repeatContext) &&
+            repeatContext == new ChatPlaybackRequest(ChatPlaybackAction.Repeat, Mode: "context") &&
+            !DiscordPlaybackCommands.TryParse("shuffle", null, null, null, null, "track", out _) &&
+            !DiscordPlaybackCommands.TryParse("repeat", null, null, null, null, "on", out _),
+            "parse explicit playback modes and reject invalid choices");
+        var menus = DiscordPlaybackCommands.BuildContextCommands();
+        Check(menus.Select(x => x.Name).SequenceEqual(new[] { "Play / Resume", "Pause", "Next", "Previous", "Toggle Shuffle", "Cycle Repeat", "Playback status" }),
+            "register seven user context menu commands");
+        foreach (var menu in menus) _ = menu.Build();
+        foreach (var (name, action) in new[]
+        {
+            ("Play / Resume", ChatPlaybackAction.Resume), ("Pause", ChatPlaybackAction.Pause),
+            ("Next", ChatPlaybackAction.Next), ("Previous", ChatPlaybackAction.Previous)
+        })
+        {
+            Check(DiscordPlaybackCommands.TryParseContext(name, 10, 10, out var transport) &&
+                transport == new ChatPlaybackRequest(action) &&
+                !DiscordPlaybackCommands.TryParseContext(name, 10, 11, out _),
+                "context transport maps only the bot target: " + name);
+        }
+        Check(DiscordPlaybackCommands.TryParseContext("Toggle Shuffle", 10, 10, out var menuShuffle) &&
+            menuShuffle == new ChatPlaybackRequest(ChatPlaybackAction.Shuffle) &&
+            DiscordPlaybackCommands.TryParseContext("Cycle Repeat", 10, 10, out var menuRepeat) &&
+            menuRepeat == new ChatPlaybackRequest(ChatPlaybackAction.Repeat) &&
+            DiscordPlaybackCommands.TryParseContext("Playback status", 10, 10, out var menuStatus) &&
+            menuStatus == new ChatPlaybackRequest(ChatPlaybackAction.NowPlaying) &&
+            !DiscordPlaybackCommands.TryParseContext("Toggle Shuffle", 10, 11, out _) &&
+            !DiscordPlaybackCommands.TryParseContext("Toggle Shuffle", null, 10, out _),
+            "context commands only target the connected bot and reuse playback actions");
         foreach (var builder in builders) _ = builder.Build();
         Check(DiscordPlaybackCommands.TryParse("like", null, out var like) &&
             like == new ChatPlaybackRequest(ChatPlaybackAction.Like), "parse like command");
+        Check(DiscordPlaybackCommands.TryParse("unlike", null, out var unlike) &&
+            unlike == new ChatPlaybackRequest(ChatPlaybackAction.Unlike), "parse unlike command");
         Check(DiscordPlaybackCommands.TryParse("nowplaying", null, out var now) &&
             now == new ChatPlaybackRequest(ChatPlaybackAction.NowPlaying), "parse nowplaying command");
         CheckNowPlayingPresentation();
+        CheckPlaylistChoices();
+        CheckTransportControls();
         Check(DiscordPlaybackCommands.TryParse("volume", null, 0, out var mute) && mute!.Level == 0 &&
             DiscordPlaybackCommands.TryParse("volume", null, 100, out var full) && full!.Level == 100 &&
             DiscordPlaybackCommands.TryParse("volume", null, out var query) && query!.Level is null &&
@@ -395,6 +457,112 @@ internal static class Program
             !ChatPlaybackAccess.IsAllowed(true, true, 1, 1, 2, 2, 2, true) &&
             !ChatPlaybackAccess.IsAllowed(true, true, 1, 1, null, null, null, false),
             "deny disabled, offline, different guild/channel, DM, bot and missing voice state");
+    }
+
+    private sealed class ChoiceClock : TimeProvider
+    {
+        internal DateTimeOffset Now = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private static void CheckTransportControls()
+    {
+        var clock = new ChoiceClock();
+        var registry = new TransportControlRegistry(clock);
+        bool current = true;
+        var offer = new TransportControlOffer(() => current);
+        var actions = new[]
+        {
+            ("prev", ChatPlaybackAction.Previous), ("next", ChatPlaybackAction.Next),
+            ("play", ChatPlaybackAction.Resume), ("pause", ChatPlaybackAction.Pause)
+        };
+        foreach (var (id, action) in actions)
+        {
+            string key = registry.Create(30, 10, offer);
+            _ = TransportControlRegistry.BuildButtons(key);
+            string button = TransportControlRegistry.ButtonId(key, id);
+            Check(TransportControlRegistry.IsControlButton(button) &&
+                !PlaylistChoiceRegistry.IsChoiceButton(button) &&
+                !registry.TryTake(button, 31, 10, out _, out _) &&
+                !registry.TryTake(button, 30, 11, out _, out _) &&
+                !registry.TryTake(TransportControlRegistry.ButtonId(key, "unknown"), 30, 10, out _, out _),
+                "transport buttons reject other users, guilds and invalid actions: " + id);
+            Check(registry.TryTake(button, 30, 10, out var request, out _) &&
+                request?.Action == action && request.Song is null &&
+                ReferenceEquals(request.Transport, offer) &&
+                !registry.TryTake(button, 30, 10, out _, out _),
+                "transport action maps to the existing playback command once: " + id);
+        }
+
+        string revision = registry.Create(30, 10, offer);
+        Check(!registry.TryTake(TransportControlRegistry.ButtonId(revision, "stop"), 30, 10, out _, out _),
+            "retired stop button cannot execute");
+        int executed = 0;
+        Parallel.For(0, 10, worker =>
+        {
+            if (registry.TryTake(TransportControlRegistry.ButtonId(revision, "next"), 30, 10, out _, out _))
+                Interlocked.Increment(ref executed);
+        });
+        Check(executed == 1, "simultaneous transport clicks cannot skip twice");
+        string refreshed = registry.Create(30, 10, offer);
+        Check(registry.TryTake(TransportControlRegistry.ButtonId(refreshed, "next"), 30, 10, out var next, out _) &&
+            next?.Transport?.IsCurrent() == true, "replacement controls allow subsequent clicks");
+        current = false;
+        Check(next!.Transport!.IsCurrent() == false, "transport session guard remains live");
+        refreshed = registry.Create(30, 10, offer);
+        clock.Now += TransportControlRegistry.Lifetime;
+        Check(!registry.TryTake(TransportControlRegistry.ButtonId(refreshed, "play"), 30, 10, out _, out _),
+            "idle transport controls expire");
+        refreshed = registry.Create(30, 10, offer);
+        registry.Clear();
+        Check(!registry.TryTake(TransportControlRegistry.ButtonId(refreshed, "pause"), 30, 10, out _, out _),
+            "disconnect clears transport controls");
+    }
+
+    private static void CheckPlaylistChoices()
+    {
+        var clock = new ChoiceClock();
+        var registry = new PlaylistChoiceRegistry(clock);
+        var candidates = Enumerable.Range(1, 5).Select(i =>
+            new BadWolfAudioBot.Spotify.SpotifyPlaylist(new string((char)('0' + i), 22), $"Playlist {i}", null)).ToArray();
+        bool current = true;
+        var offer = new PlaylistChoiceOffer(candidates, () => current);
+        string key = registry.Create(30, 10, offer);
+        _ = PlaylistChoiceRegistry.BuildButtons(key, 2);
+        _ = PlaylistChoiceRegistry.BuildButtons(key, 5);
+        Check(PlaylistChoiceRegistry.IsChoiceButton(PlaylistChoiceRegistry.ButtonId(key, 0)) &&
+            !PlaylistChoiceRegistry.IsChoiceButton("other-button"), "playlist buttons use isolated custom IDs");
+        Check(!registry.TryTake(PlaylistChoiceRegistry.ButtonId(key, 1), 31, 10, out _, out _) &&
+            !registry.TryTake(PlaylistChoiceRegistry.ButtonId(key, 1), 30, 11, out _, out _) &&
+            !registry.TryTake(PlaylistChoiceRegistry.ButtonId(key, 5), 30, 10, out _, out _),
+            "wrong caller, guild and invalid index cannot consume choice");
+        Check(registry.TryTake(PlaylistChoiceRegistry.ButtonId(key, 1), 30, 10, out var selection, out _) &&
+            selection?.Playlist.Id == candidates[1].Id && selection.IsCurrent(),
+            "button selects the exact result in displayed order");
+        current = false;
+        Check(!selection!.IsCurrent() &&
+            !registry.TryTake(PlaylistChoiceRegistry.ButtonId(key, 1), 30, 10, out _, out _),
+            "session guard remains live and replay is rejected");
+        key = registry.Create(30, 10, offer);
+        Check(registry.TryTake(PlaylistChoiceRegistry.CancelId(key), 30, 10, out var cancelled, out _) &&
+            cancelled is null && !registry.TryTake(PlaylistChoiceRegistry.ButtonId(key, 0), 30, 10, out _, out _),
+            "cancel consumes choice without selecting a playlist");
+        key = registry.Create(30, 10, offer);
+        clock.Now += PlaylistChoiceRegistry.Lifetime;
+        Check(!registry.TryTake(PlaylistChoiceRegistry.ButtonId(key, 0), 30, 10, out _, out _),
+            "expired buttons never select a playlist");
+        key = registry.Create(30, 10, offer);
+        int selectedCount = 0;
+        Parallel.For(0, 10, worker =>
+        {
+            if (registry.TryTake(PlaylistChoiceRegistry.ButtonId(key, 0), 30, 10, out _, out _))
+                Interlocked.Increment(ref selectedCount);
+        });
+        Check(selectedCount == 1, "simultaneous button clicks select at most once");
+        key = registry.Create(30, 10, offer);
+        registry.Clear();
+        Check(!registry.TryTake(PlaylistChoiceRegistry.ButtonId(key, 0), 30, 10, out _, out _),
+            "controller disconnect clears outstanding offers");
     }
 
     private static void CheckNowPlayingPresentation()
@@ -464,8 +632,9 @@ internal static class Program
             ProtectedRefreshToken = BadWolfAudioBot.Spotify.SettingsStore.Protect("fake-startup-refresh-token")
         });
         var handler = new StartupSpotifyHandler();
+        var musicStore = new DiscordMusicStore(Path.Combine(directory, "music.db"));
         var spotify = new BadWolfAudioBot.Spotify.SpotifyPanel(spotifyStore, new HttpClient(handler),
-            Path.Combine(directory, "browser-profile"), "about:blank");
+            Path.Combine(directory, "browser-profile"), "about:blank", musicStore);
         var window = new MainWindow(new SettingsStore(Path.Combine(directory, "settings.json")), spotifyStore, spotify);
         var tabs = Find<TabControl>(window, "MainTabs");
         var browser = (Microsoft.Web.WebView2.Wpf.WebView2)spotify.FindName("SpotifyBrowser");
@@ -499,19 +668,30 @@ internal static class Program
             Check(handler.Tokens == 1 && handler.Devices == 2 && handler.Playback == 1 && handler.Profiles == 1,
                 "switching tabs does not trigger duplicate refresh");
 
+            ulong requestId = 100;
+            ChatPlaybackReply? lastReply = null;
             string Execute(ChatPlaybackAction action, string? song = null, Func<bool>? allowed = null,
-                CancellationToken token = default)
+                CancellationToken token = default, string? playlistName = null, ulong? playlistUserId = null, string? mode = null,
+                PlaylistSelection? selection = null, TransportControlOffer? transportControl = null)
             {
-                var task = spotify.ExecuteChatCommandAsync(new(action, song), allowed ?? (() => true), token);
+                var identity = new DiscordRequestIdentity(++requestId, 10, 20, 30, "alice", "Alice");
+                var member = playlistUserId is ulong target
+                    ? identity with { UserId = target, Username = "bob", DisplayName = "Bob" } : null;
+                var task = spotify.ExecuteChatCommandAsync(new(action, song, PlaylistUserId: playlistUserId,
+                    PlaylistName: playlistName, Mode: mode, Selection: selection, Transport: transportControl),
+                    allowed ?? (() => true), token, identity, member);
                 PumpUntil(() => task.IsCompleted, TimeSpan.FromSeconds(10), "Discord command completes: " + action);
-                return task.GetAwaiter().GetResult();
+                lastReply = task.GetAwaiter().GetResult();
+                return lastReply.Text;
             }
             Check(Execute(ChatPlaybackAction.Play, "Artist - Track").Contains("Test track") &&
                 handler.LastWrite == "play" && handler.LastBody.Contains("spotify:track:test"),
                 "remote play searches and sends the first result to the selected device");
+            Check(lastReply?.Transport?.IsCurrent() == true && lastReply.Offer is null,
+                "play response includes live transport controls");
             foreach (var (action, endpoint) in new[]
             {
-                (ChatPlaybackAction.Stop, "pause"), (ChatPlaybackAction.Pause, "pause"),
+                (ChatPlaybackAction.Pause, "pause"),
                 (ChatPlaybackAction.Resume, "play"), (ChatPlaybackAction.Next, "next"),
                 (ChatPlaybackAction.Previous, "previous")
             })
@@ -519,27 +699,122 @@ internal static class Program
                 string result = Execute(action);
                 Check(handler.LastWrite == endpoint && !result.Contains("failed"),
                     "remote " + action + " uses the existing playback API");
+                Check(lastReply?.Transport?.IsCurrent() == true && lastReply.Offer is null,
+                    "transport reply includes the four reusable controls: " + action);
+            }
+            using (var transportSession = new CancellationTokenSource())
+            {
+                Execute(ChatPlaybackAction.Next, token: transportSession.Token);
+                var transportOffer = lastReply!.Transport!;
+                var transportRegistry = new TransportControlRegistry();
+                int beforeTransport = handler.Writes;
+                string revision = transportRegistry.Create(30, 10, transportOffer);
+                Check(transportRegistry.TryTake(TransportControlRegistry.ButtonId(revision, "play"), 30, 10, out var playButton, out _) &&
+                    playButton is not null, "select Play from transport response");
+                Check(Execute(playButton!.Action, token: transportSession.Token, transportControl: playButton.Transport)
+                    .Contains("resumed") && handler.LastWrite == "play" && handler.Writes == beforeTransport + 1 &&
+                    lastReply!.Transport?.IsCurrent() == true,
+                    "Play button resumes without searching and refreshes the same panel");
+                revision = transportRegistry.Create(30, 10, lastReply!.Transport!);
+                Check(transportRegistry.TryTake(TransportControlRegistry.ButtonId(revision, "next"), 30, 10, out var nextButton, out _) &&
+                    nextButton is not null, "select Next from refreshed panel");
+                Check(Execute(nextButton!.Action, token: transportSession.Token, transportControl: nextButton.Transport)
+                    .Contains("Next track requested") && handler.LastWrite == "next" && handler.Writes == beforeTransport + 2,
+                    "Next button remains usable after Play");
+                Check(Execute(ChatPlaybackAction.Pause, allowed: () => false, token: transportSession.Token,
+                    transportControl: transportOffer).Contains("not available") && handler.Writes == beforeTransport + 2 &&
+                    lastReply!.Transport is null, "transport button rechecks voice access and removes denied controls");
+                transportSession.Cancel();
+                Check(Execute(ChatPlaybackAction.Next, transportControl: transportOffer).Contains("expired") &&
+                    handler.Writes == beforeTransport + 2 && lastReply!.Transport is null,
+                    "controls from an ended stream cannot operate a new session");
             }
             Check(Execute(ChatPlaybackAction.Play, "https://open.spotify.com/track/0123456789ABCDEFGHIJKL?si=test").Contains("Linked track") &&
                 handler.LastWrite == "play" && handler.LastBody.Contains("spotify:track:0123456789ABCDEFGHIJKL"),
                 "remote play resolves direct track link");
+            Check(lastReply?.Transport?.IsCurrent() == true, "direct-track play response includes controls");
             handler.CurrentTrack = true;
             int writesBeforeNowPlaying = handler.Writes;
             string nowPlaying = Execute(ChatPlaybackAction.NowPlaying);
             Check(nowPlaying.Contains("Linked track") && nowPlaying.Contains("01:37 / 04:32") &&
                 handler.Writes == writesBeforeNowPlaying && handler.Likes == 0, "nowplaying reports actual progress without writing");
-            Check(Execute(ChatPlaybackAction.Like).Contains("Saved to Liked Songs: Linked track") && handler.Likes == 1,
-                "remote like saves the actual selected device track");
+            Check(nowPlaying.Contains("Shuffle: Off | Repeat: Off"), "nowplaying includes actual shuffle and repeat");
+            Check(Execute(ChatPlaybackAction.Shuffle).Contains("Shuffle: On") && handler.Shuffle &&
+                handler.LastWrite == "shuffle", "remote shuffle toggles the selected playback device");
+            Check(Execute(ChatPlaybackAction.Repeat).Contains("Repeat: Playlist / album") &&
+                handler.Repeat == "context" && handler.LastWrite == "repeat", "remote repeat cycles to playlist");
+            Check(Execute(ChatPlaybackAction.Repeat, mode: "track").Contains("Repeat: Track") &&
+                handler.Repeat == "track", "remote repeat explicitly selects track");
+            int modeWrites = handler.Writes;
+            Check(Execute(ChatPlaybackAction.Shuffle, mode: "status").Contains("Shuffle: On | Repeat: Track") &&
+                handler.Writes == modeWrites, "remote mode status is read only");
+            Check(Execute(ChatPlaybackAction.Repeat, mode: "off", allowed: () => false).Contains("not available") &&
+                handler.Writes == modeWrites, "unauthorized mode change sends nothing");
+            Check(Execute(ChatPlaybackAction.Shuffle, mode: "off").Contains("Shuffle: Off") &&
+                !handler.Shuffle, "remote shuffle explicitly disables shuffle");
+            Check(Execute(ChatPlaybackAction.Like).Contains("Added to playlist 'Alice': Linked track") && handler.Likes == 1,
+                "remote like adds actual selected device track to caller playlist");
+            Check(Execute(ChatPlaybackAction.Playlist).Contains("playlist 'Alice'") &&
+                handler.LastWrite == "play" && handler.LastBody.Contains("spotify:playlist:1111111111111111111111"),
+                "remote playlist plays the caller's full playlist context");
+            Check(Execute(ChatPlaybackAction.Playlist, playlistUserId: 31).Contains("playlist 'Bob'") &&
+                handler.LastBody.Contains("spotify:playlist:2222222222222222222222"),
+                "remote playlist plays mentioned member's playlist using their stable identity");
+            Check(Execute(ChatPlaybackAction.Playlist, playlistName: "rock mix").Contains("playlist 'Rock Mix'") &&
+                handler.LastBody.Contains("spotify:playlist:3333333333333333333333"),
+                "remote playlist plays followed Spotify playlist by name");
+            Check(Execute(ChatPlaybackAction.Playlist, playlistName: "Public Rock").Contains("playlist 'Public Rock'") &&
+                handler.LastBody.Contains("spotify:playlist:4444444444444444444444"),
+                "remote playlist searches Spotify catalog when the name is absent from the library");
+            using var choiceSession = new CancellationTokenSource();
+            int beforeChoice = handler.Writes;
+            string choicesText = Execute(ChatPlaybackAction.Playlist, playlistName: "Ambiguous Mix", token: choiceSession.Token);
+            var offer = lastReply!.Offer;
+            Check(offer is not null && offer.Candidates.Count == 2 && offer.IsCurrent() &&
+                choicesText.Contains("1. Ambiguous Mix") &&
+                choicesText.Contains("2. Ambiguous Mix") &&
+                choicesText.Contains("https://open.spotify.com/playlist/5555555555555555555555") &&
+                choicesText.Contains("https://open.spotify.com/playlist/6666666666666666666666") &&
+                handler.Writes == beforeChoice, "ambiguous result preserves links and returns structured choices without starting playback");
+            int searchesBeforeClick = handler.PlaylistSearches;
+            var registry = new PlaylistChoiceRegistry();
+            string choiceKey = registry.Create(30, 10, offer!);
+            Check(registry.TryTake(PlaylistChoiceRegistry.ButtonId(choiceKey, 1), 30, 10, out var chosen, out _) &&
+                chosen is not null, "select second search result");
+            Check(Execute(ChatPlaybackAction.Playlist, playlistName: chosen!.Playlist.Link, selection: chosen,
+                    token: choiceSession.Token).Contains("playlist 'Ambiguous Mix'") &&
+                handler.LastBody.Contains("spotify:playlist:6666666666666666666666") &&
+                handler.Writes == beforeChoice + 1 && handler.PlaylistSearches == searchesBeforeClick,
+                "button plays selected full context without another catalog or metadata request");
+            var deniedChoice = new PlaylistSelection(offer!.Candidates[0], offer.IsCurrent);
+            Check(Execute(ChatPlaybackAction.Playlist, playlistName: deniedChoice.Playlist.Link, selection: deniedChoice,
+                    allowed: () => false, token: choiceSession.Token).Contains("not available") &&
+                handler.Writes == beforeChoice + 1, "button rechecks current voice permissions");
+            choiceSession.Cancel();
+            Check(Execute(ChatPlaybackAction.Playlist, playlistName: deniedChoice.Playlist.Link, selection: deniedChoice)
+                    .Contains("expired") && handler.Writes == beforeChoice + 1,
+                "choice from an ended session cannot start playback in a new session");
+            int playlistWrites = handler.Writes;
+            Check(Execute(ChatPlaybackAction.Playlist, playlistUserId: 99).Contains("No playlist exists") &&
+                handler.Writes == playlistWrites, "missing member playlist does not start unrelated playback");
+            Check(Execute(ChatPlaybackAction.Playlist, playlistName: "Public Rock", allowed: () => false).Contains("not available") &&
+                handler.Writes == playlistWrites, "unauthorized playlist request cannot start playback");
+            Check(Execute(ChatPlaybackAction.Like).Contains("Already in playlist") && handler.Likes == 1,
+                "repeat like does not duplicate track");
+            Check(Execute(ChatPlaybackAction.Unlike).Contains("Removed from playlist 'Alice': Linked track") && handler.Unlikes == 1,
+                "remote unlike removes actual selected device track from caller playlist");
+            Check(Execute(ChatPlaybackAction.Unlike).Contains("Not in playlist") && handler.Unlikes == 1,
+                "repeat unlike does not write again");
             handler.OnPlayback = () => handler.CurrentTrack = false;
             handler.CurrentTrack = false;
             Check(Execute(ChatPlaybackAction.Like).Contains("No current Spotify track") && handler.Likes == 1,
-                "like without a current track makes no library write");
+                "like without a current track makes no playlist write");
             handler.OnPlayback = null;
             handler.CurrentTrack = true;
             bool likeAllowed = true;
             handler.OnPlayback = () => likeAllowed = false;
             Check(Execute(ChatPlaybackAction.Like, allowed: () => likeAllowed).Contains("no longer allowed") &&
-                handler.Likes == 1, "permission revocation during playback lookup prevents library write");
+                handler.Likes == 1, "permission revocation during playback lookup prevents playlist write");
             handler.OnPlayback = null;
             int writes = handler.Writes;
             Check(Execute(ChatPlaybackAction.Play, "Artist - Track", () => false).Contains("not available") &&
@@ -549,6 +824,24 @@ internal static class Program
             Check(Execute(ChatPlaybackAction.Play, "Artist - Track", () => permission).Contains("no longer allowed") &&
                 handler.Writes == writes, "revocation during search prevents playback");
             handler.OnSearch = null;
+            using (var db = new SqliteConnection(new SqliteConnectionStringBuilder
+                { DataSource = musicStore.DatabasePath, Pooling = false }.ToString()))
+            {
+                db.Open();
+                using var command = db.CreateCommand();
+                command.CommandText = "SELECT status, COUNT(*) FROM play_requests WHERE request_kind = 'track' GROUP BY status";
+                var counts = new Dictionary<string, long>();
+                using (var rows = command.ExecuteReader())
+                    while (rows.Read()) counts.Add(rows.GetString(0), rows.GetInt64(1));
+                Check(counts.Count == 2 && counts["accepted"] == 2 && counts["failed"] == 1,
+                    "live controller logs accepted and failed authorized play requests; denied call excluded");
+                command.CommandText = "SELECT status, COUNT(*) FROM play_requests WHERE request_kind = 'playlist' AND track_uri IS NULL GROUP BY status";
+                counts.Clear();
+                using (var rows = command.ExecuteReader())
+                    while (rows.Read()) counts.Add(rows.GetString(0), rows.GetInt64(1));
+                Check(counts.Count == 3 && counts["accepted"] == 5 && counts["not_found"] == 1 && counts["rejected"] == 1,
+                    "live controller records playlist launches and failures separately from individual tracks");
+            }
             using var cancelled = new CancellationTokenSource();
             cancelled.Cancel();
             Check(Execute(ChatPlaybackAction.Next, token: cancelled.Token).Contains("not available") &&
@@ -587,8 +880,9 @@ internal static class Program
 
     private sealed class StartupSpotifyHandler : HttpMessageHandler
     {
-        internal int Tokens, Devices, Playback, Profiles, Writes, Likes;
-        internal bool CurrentTrack;
+        internal int Tokens, Devices, Playback, Profiles, Writes, Likes, Unlikes, PlaylistSearches;
+        internal bool CurrentTrack, PlaylistExists, PlaylistContainsTrack, Shuffle;
+        internal string Repeat = "off";
         internal Action? OnPlayback;
         internal string LastWrite = "", LastBody = "";
         internal Action? OnSearch;
@@ -614,7 +908,12 @@ internal static class Program
                     Playback++;
                     OnPlayback?.Invoke();
                     if (CurrentTrack)
-                        body = """{"is_playing":true,"progress_ms":97000,"device":{"id":"startup-edge"},"item":{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Linked track","duration_ms":272000}}""";
+                        body = System.Text.Json.JsonSerializer.Serialize(new
+                        {
+                            is_playing = true, progress_ms = 97000, device = new { id = "startup-edge" },
+                            item = new { uri = "spotify:track:0123456789ABCDEFGHIJKL", name = "Linked track", duration_ms = 272000 },
+                            shuffle_state = Shuffle, repeat_state = Repeat
+                        });
                     else
                     {
                         status = HttpStatusCode.NoContent;
@@ -624,19 +923,64 @@ internal static class Program
                 case "https://api.spotify.com/v1/tracks/0123456789ABCDEFGHIJKL" when request.Method == HttpMethod.Get:
                     body = """{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Linked track"}""";
                     break;
-                case "https://api.spotify.com/v1/me/library?uris=spotify%3Atrack%3A0123456789ABCDEFGHIJKL" when request.Method == HttpMethod.Put:
+                case "https://api.spotify.com/v1/me/playlists?limit=50&offset=0" when request.Method == HttpMethod.Get:
+                    body = PlaylistExists
+                        ? """{"items":[{"id":"1111111111111111111111","name":"Alice","description":"BadWolfAudioBot Discord user: 30","owner":{"id":"owner"}},{"id":"2222222222222222222222","name":"Bob","description":"BadWolfAudioBot Discord user: 31","owner":{"id":"owner"}},{"id":"3333333333333333333333","name":"Rock Mix","owner":{"id":"public-owner"}}],"next":null}"""
+                        : """{"items":[{"id":"2222222222222222222222","name":"Bob","description":"BadWolfAudioBot Discord user: 31","owner":{"id":"owner"}},{"id":"3333333333333333333333","name":"Rock Mix","owner":{"id":"public-owner"}}],"next":null}""";
+                    break;
+                case "https://api.spotify.com/v1/me/playlists" when request.Method == HttpMethod.Post:
+                    PlaylistExists = true;
+                    status = HttpStatusCode.Created;
+                    body = """{"id":"1111111111111111111111"}""";
+                    break;
+                case "https://api.spotify.com/v1/playlists/1111111111111111111111/items?limit=50&offset=0" when request.Method == HttpMethod.Get:
+                    body = PlaylistContainsTrack
+                        ? """{"items":[{"item":{"uri":"spotify:track:0123456789ABCDEFGHIJKL"}}],"next":null}"""
+                        : """{"items":[],"next":null}""";
+                    break;
+                case "https://api.spotify.com/v1/playlists/1111111111111111111111/items" when request.Method == HttpMethod.Post:
                     Likes++;
+                    PlaylistContainsTrack = true;
+                    status = HttpStatusCode.Created;
+                    body = "";
+                    break;
+                case "https://api.spotify.com/v1/playlists/1111111111111111111111/items" when request.Method == HttpMethod.Delete:
+                    Unlikes++;
+                    PlaylistContainsTrack = false;
                     body = "";
                     break;
                 case "https://api.spotify.com/v1/me" when request.Method == HttpMethod.Get:
                     Profiles++;
-                    body = """{"display_name":"Test account"}""";
+                    body = """{"display_name":"Test account","account_id":"account","id":"owner"}""";
                     break;
                 default:
-                    if (request.Method == HttpMethod.Get && url.StartsWith("https://api.spotify.com/v1/search?", StringComparison.Ordinal))
+                    if (request.Method == HttpMethod.Get && url.StartsWith("https://api.spotify.com/v1/search?type=playlist&", StringComparison.Ordinal))
+                    {
+                        PlaylistSearches++;
+                        body = url.Contains("Ambiguous%20Mix", StringComparison.Ordinal)
+                            ? """{"playlists":{"items":[{"id":"5555555555555555555555","name":"Ambiguous Mix","owner":{"id":"public-owner","display_name":"First"}},{"id":"6666666666666666666666","name":"Ambiguous Mix","owner":{"id":"public-owner","display_name":"Second"}}],"next":null}}"""
+                            : """{"playlists":{"items":[{"id":"4444444444444444444444","name":"Public Rock","owner":{"id":"public-owner"}}],"next":null}}""";
+                    }
+                    else if (request.Method == HttpMethod.Get && url.StartsWith("https://api.spotify.com/v1/search?", StringComparison.Ordinal))
                     {
                         OnSearch?.Invoke();
                         body = """{"tracks":{"items":[{"uri":"spotify:track:test","name":"Test track","artists":[{"name":"Test artist"}]}]}}""";
+                    }
+                    else if (request.Method == HttpMethod.Put &&
+                        url.StartsWith("https://api.spotify.com/v1/me/player/shuffle?state=", StringComparison.Ordinal) &&
+                        url.EndsWith("&device_id=startup-edge", StringComparison.Ordinal))
+                    {
+                        Shuffle = url.Contains("state=true", StringComparison.Ordinal);
+                        LastWrite = "shuffle"; Writes++;
+                        status = HttpStatusCode.NoContent; body = "";
+                    }
+                    else if (request.Method == HttpMethod.Put &&
+                        url.StartsWith("https://api.spotify.com/v1/me/player/repeat?state=", StringComparison.Ordinal) &&
+                        url.EndsWith("&device_id=startup-edge", StringComparison.Ordinal))
+                    {
+                        Repeat = request.RequestUri!.Query.Split('&')[0]["?state=".Length..];
+                        LastWrite = "repeat"; Writes++;
+                        status = HttpStatusCode.NoContent; body = "";
                     }
                     else if ((request.Method == HttpMethod.Put || request.Method == HttpMethod.Post) &&
                         url.StartsWith("https://api.spotify.com/v1/me/player/", StringComparison.Ordinal) &&

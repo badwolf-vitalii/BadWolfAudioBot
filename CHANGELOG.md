@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.0
+
+- Store authorized Discord track and playlist playback requests in a local SQLite database at `%LOCALAPPDATA%/BadWolfAudioBot/music.db`, with caller/server/channel identity, UTC timestamps, original query, resolved media and outcome. Preserve existing history and playlist bindings through schema migration.
+- Change `/like` to add the current track to the caller's personal Spotify playlist on the authorized controller account. Add `/unlike` to remove it. Create private playlists when needed, prevent duplicate tracks, and bind playlists to stable Discord user and Spotify account IDs instead of relying on changing display names. Existing Liked Songs are no longer modified.
+- Add `/playlist` to play the caller's playlist, another member's playlist using the native Discord user picker, or a Spotify playlist by name, link or URI. Search the account library first, then the first ten catalog results. Start playback of the full playlist context on the selected Connect device.
+- Offer up to five numbered choices for ambiguous playlist searches, preserving native Spotify link previews and adding one-use Play/Cancel buttons valid for five minutes. Recheck authorization, the original streaming session and Spotify device before playback.
+- Add `/shuffle` and `/repeat` with toggle/cycle, explicit setting and read-only status options. Report actual modes in `/nowplaying`; verify the selected device and distinguish confirmed changes from accepted requests awaiting confirmation.
+- Add guild-scoped user context commands: Play / Resume, Pause, Next, Previous, Toggle Shuffle, Cycle Repeat and Playback status. Restrict execution to the bot target and authorized participants in its active voice channel; availability of the Apps submenu depends on the Discord client.
+- Add reusable Prev, Next, Play and Pause buttons to successful Discord transport replies. Update the same private message after each action, renew the controls for 30 minutes and reject repeated/stale message revisions. Remove the redundant `/stop` slash command and retire its existing guild registration; the desktop Stop streaming control is unchanged.
+- Improve Spotify HTTP 403 diagnostics to identify the failing API stage, known missing scopes and recognized restrictions without exposing raw responses. Explicit Spotify connection requests a fresh consent dialog.
+- Extend automated coverage for SQLite persistence/migration, playlist ownership and account isolation, playlist resolution and playback, interactive selections, transport controls, mode changes, authorization checks and API errors.
+
+### Upgrade notes
+
+- Reauthorize Spotify once via **Forget account → Connect Spotify** to grant `playlist-read-private`, `playlist-modify-private` and `playlist-modify-public`. The old `user-library-modify` scope is no longer requested.
+- Reconnect the bot to register the new commands and remove the obsolete `/stop` command in the selected guild.
+- The SQLite database is local and unencrypted; it contains identifiers and request history, not tokens or audio. Inform participants of history collection and back it up while the application is closed.
+- Public playlist availability and playback depend on Spotify API access, content restrictions and the account/device. Live Discord components and Spotify playback still require manual end-to-end verification.
+
 ## 0.4.0
 
 - Independent Discord stream and local-monitor volume, including separate mute states and bounded PCM queues. Optional local monitoring for a dedicated output-device capture source, with same-endpoint feedback protection and non-fatal monitor errors.

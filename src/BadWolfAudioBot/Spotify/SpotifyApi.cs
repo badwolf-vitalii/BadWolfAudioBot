@@ -7,7 +7,7 @@ using System.Text.Json;
 
 namespace BadWolfAudioBot.Spotify;
 
-internal sealed class SpotifyException(string message, HttpStatusCode? statusCode = null, TimeSpan? retryAfter = null) : Exception(message)
+internal class SpotifyException(string message, HttpStatusCode? statusCode = null, TimeSpan? retryAfter = null) : Exception(message)
 {
     internal HttpStatusCode? StatusCode { get; } = statusCode;
     internal TimeSpan? RetryAfter { get; } = retryAfter;
@@ -47,7 +47,8 @@ internal sealed record SpotifyTrack(string Uri, string Name, string Artists)
 
 // A snapshot of actual Spotify playback, not the last requested track.
 // Unknown progress/duration remain unknown rather than being fabricated.
-internal sealed record SpotifyPlayback(SpotifyTrack? Track, bool Playing, int? ProgressMs, int? DurationMs)
+internal sealed record SpotifyPlayback(SpotifyTrack? Track, bool Playing, int? ProgressMs, int? DurationMs,
+    bool? ShuffleEnabled = null, string? RepeatMode = null)
 {
     internal static SpotifyPlayback Empty { get; } = new(null, false, null, null);
 
@@ -55,16 +56,29 @@ internal sealed record SpotifyPlayback(SpotifyTrack? Track, bool Playing, int? P
     internal string? Activity => Track is null ? null :
         LimitText((Playing ? "" : "Paused: ") + Track.ArtistFirstLabel, 128);
 
+    internal static string ShuffleLabel(bool? enabled) => enabled switch
+    {
+        true => "On", false => "Off", _ => "Unavailable"
+    };
+
+    internal static string RepeatLabel(string? mode) => mode switch
+    {
+        "off" => "Off", "context" => "Playlist / album", "track" => "Track", _ => "Unavailable"
+    };
+
+    internal string DescribeModes() =>
+        $"Shuffle: {ShuffleLabel(ShuffleEnabled)} | Repeat: {RepeatLabel(RepeatMode)}";
+
     internal string Describe()
     {
-        if (Track is null) return "No current Spotify track on the selected device.";
+        if (Track is null) return "No current Spotify track on the selected device.\n" + DescribeModes();
         string state = Playing ? "▶ Playing" : "⏸ Paused";
         if (ProgressMs is not int progress || DurationMs is not int duration || duration <= 0)
-            return $"{state}: {Track.ArtistFirstLabel}\nPlayback progress unavailable.";
+            return $"{state}: {Track.ArtistFirstLabel}\nPlayback progress unavailable.\n{DescribeModes()}";
         progress = Math.Clamp(progress, 0, duration);
         int filled = Math.Clamp((int)(10.0 * progress / duration), 0, 10);
         string bar = new string('━', filled) + new string('─', 10 - filled);
-        return $"{state}: {Track.ArtistFirstLabel}\n{bar}  {FormatTime(progress)} / {FormatTime(duration)}";
+        return $"{state}: {Track.ArtistFirstLabel}\n{bar}  {FormatTime(progress)} / {FormatTime(duration)}\n{DescribeModes()}";
     }
 
     private static string FormatTime(int milliseconds)
@@ -98,11 +112,15 @@ internal static class SpotifyTrackLink
     internal static bool IsTrackId(string id) =>
         id.Length == 22 && id.All(c => char.IsAsciiLetterOrDigit(c));
 
-    internal static bool TryGetTrackId(string input, out string id)
+    internal static bool TryGetTrackId(string input, out string id) => TryGetCatalogId(input, "track", out id);
+
+    internal static bool TryGetPlaylistId(string input, out string id) => TryGetCatalogId(input, "playlist", out id);
+
+    private static bool TryGetCatalogId(string input, string kind, out string id)
     {
         id = "";
         input = input.Trim();
-        const string prefix = "spotify:track:";
+        string prefix = "spotify:" + kind + ":";
         if (input.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
         {
             string value = input[prefix.Length..];
@@ -119,7 +137,7 @@ internal static class SpotifyTrackLink
         string[] parts = url.AbsolutePath.Trim('/').Split('/');
         if (parts.Length == 3 && parts[0].StartsWith("intl-", StringComparison.Ordinal))
             parts = parts[1..];
-        if (parts.Length != 2 || parts[0] != "track" || !IsTrackId(parts[1])) return false;
+        if (parts.Length != 2 || parts[0] != kind || !IsTrackId(parts[1])) return false;
         id = parts[1];
         return true;
     }
@@ -134,7 +152,7 @@ internal static class SpotifyTrackLink
 internal enum PlaybackCommand { Resume, Pause, Previous, Next }
 
 // Only the official Spotify APIs. No audio capture, Discord integration or DRM handling.
-internal sealed class SpotifyApi
+internal sealed partial class SpotifyApi
 {
     private readonly HttpClient http;
     private readonly string clientId;
@@ -142,6 +160,7 @@ internal sealed class SpotifyApi
     private readonly Action<string>? diagnostics;
     private string? refreshToken;
     private string? accessToken;
+    private HashSet<string>? grantedScopes;
     private DateTimeOffset expiresAt;
 
     internal SpotifyApi(HttpClient http, string clientId, string? refreshToken, Action<string?> saveRefreshToken,
@@ -244,6 +263,12 @@ internal sealed class SpotifyApi
         accessToken = nextAccess;
         expiresAt = DateTimeOffset.UtcNow.AddSeconds(seconds);
         string? scope = String(root, "scope");
+        // A refresh can omit scope, meaning the previous grant is unchanged.
+        // On startup with a saved token we may not know the actual scope set.
+        if (scope is not null)
+            grantedScopes = new HashSet<string>(scope.Split(' ', StringSplitOptions.RemoveEmptyEntries), StringComparer.Ordinal);
+        else if (grantType == "authorization_code")
+            grantedScopes = null;
         if (scope is null)
             Log("OAuth granted scopes: not included in this response.");
         else
@@ -261,20 +286,26 @@ internal sealed class SpotifyApi
     {
         saveRefreshToken(null);
         accessToken = refreshToken = null;
+        grantedScopes = null;
         expiresAt = default;
     }
 
-    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, object? body, CancellationToken ct)
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, object? body, CancellationToken ct,
+        Action? beforeSend = null)
     {
         if (accessToken is null || DateTimeOffset.UtcNow.AddSeconds(60) >= expiresAt)
             await RefreshAsync(ct);
         for (int attempt = 0; ; attempt++)
         {
+            ct.ThrowIfCancellationRequested();
+            beforeSend?.Invoke();
             using var request = new HttpRequestMessage(method, "https://api.spotify.com/v1/" + path);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             if (body is not null) request.Content = JsonContent.Create(body);
             string endpoint = path.Split('?')[0];
             if (endpoint.StartsWith("tracks/", StringComparison.Ordinal)) endpoint = "tracks/{id}";
+            if (endpoint.StartsWith("playlists/", StringComparison.Ordinal))
+                endpoint = endpoint.EndsWith("/items", StringComparison.Ordinal) ? "playlists/{id}/items" : "playlists/{id}";
             HttpResponseMessage response;
             try { response = await http.SendAsync(request, ct); }
             catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
@@ -293,11 +324,68 @@ internal sealed class SpotifyApi
             }
             using (response)
             {
-                var error = await ResponseErrorAsync(response, ct);
+                var error = response.StatusCode == HttpStatusCode.Forbidden
+                    ? await ForbiddenAsync(response, method, endpoint, ct)
+                    : await ResponseErrorAsync(response, ct);
                 Log($"{method} /v1/{endpoint}: {error.Message}");
                 throw error;
             }
         }
+    }
+
+    // Never echo raw Spotify messages, headers or IDs into logs or Discord.
+    // Recognize a small set of stable reason codes and scope failures; unknown
+    // errors retain their endpoint so the operator knows which stage failed.
+    private async Task<SpotifyException> ForbiddenAsync(HttpResponseMessage response, HttpMethod method,
+        string endpoint, CancellationToken ct)
+    {
+        string? required = endpoint switch
+        {
+            "me/playlists" when method == HttpMethod.Get => "playlist-read-private",
+            "playlists/{id}/items" when method == HttpMethod.Get => "playlist-read-private",
+            "me/player" when method == HttpMethod.Get => "user-read-playback-state",
+            "me/player/devices" => "user-read-playback-state",
+            _ when endpoint.StartsWith("me/player/", StringComparison.Ordinal) => "user-modify-playback-state",
+            _ => null
+        };
+        bool insufficient = response.Headers.WwwAuthenticate.Any(h =>
+            h.Parameter?.Contains("insufficient_scope", StringComparison.OrdinalIgnoreCase) == true);
+        string? reason = null;
+        try
+        {
+            using var json = await ReadJsonAsync(response, ct);
+            var root = json.RootElement;
+            var error = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out var value)
+                ? value : root;
+            reason = String(error, "reason") ?? String(root, "reason");
+            string? message = String(error, "message");
+            insufficient |= reason == "INSUFFICIENT_SCOPE" ||
+                message?.Contains("insufficient client scope", StringComparison.OrdinalIgnoreCase) == true ||
+                message?.Contains("insufficient scope", StringComparison.OrdinalIgnoreCase) == true;
+        }
+        catch (JsonException) { }
+        string prefix = $"Spotify HTTP 403 ({method} /v1/{endpoint}). ";
+        string advice;
+        if (insufficient || required is not null && grantedScopes is not null && !grantedScopes.Contains(required))
+            advice = (required is null ? "The authorization is missing a required permission." :
+                $"Required permission: {required}.") + " In Spotify API settings, choose Forget account, then Connect Spotify and grant the requested permissions.";
+        else
+            advice = reason switch
+            {
+                "PREMIUM_REQUIRED" => "Spotify Premium is required.",
+                "RESTRICTION_VIOLATED" => "Spotify rejected the operation due to a playback or content restriction.",
+                "NO_ACTIVE_DEVICE" => "There is no active Spotify Connect device. Start playback on the selected device.",
+                "DEVICE_NOT_CONTROLLABLE" => "The selected Spotify Connect device cannot be controlled.",
+                _ => endpoint switch
+                {
+                    "me/playlists" => "Spotify denied access to the playlist library. Reconnect Spotify to grant playlist-read-private. If it persists, check the app allowlist and Premium subscription.",
+                    "search" => "Spotify denied catalog search. Check the app's API access, allowlist and Premium subscription.",
+                    "playlists/{id}" => "Spotify denied access to this playlist's metadata. Some playlists are not accessible to Development Mode apps.",
+                    "me/player/play" => "Spotify denied starting playback. Check the selected device, Premium and whether this content is playable on the account.",
+                    _ => "Spotify refused access. Check Premium, the app allowlist, granted permissions and device restrictions."
+                }
+            };
+        return new SpotifyException(prefix + advice, HttpStatusCode.Forbidden);
     }
 
     private static async Task<SpotifyException> ResponseErrorAsync(HttpResponseMessage response, CancellationToken ct, JsonDocument? parsed = null)
@@ -383,22 +471,6 @@ internal sealed class SpotifyApi
         }
     }
 
-    internal async Task SaveTrackAsync(SpotifyTrack track, CancellationToken ct)
-    {
-        if (!track.Uri.StartsWith("spotify:track:", StringComparison.Ordinal) ||
-            !SpotifyTrackLink.TryGetTrackId(track.Uri, out _))
-            throw new SpotifyException("Only a Spotify catalog track can be saved to Liked Songs.");
-        try
-        {
-            using var response = await SendAsync(HttpMethod.Put,
-                "me/library?uris=" + Uri.EscapeDataString(track.Uri), null, ct);
-        }
-        catch (SpotifyException ex) when (ex.StatusCode == HttpStatusCode.Forbidden)
-        {
-            throw new SpotifyException("Spotify refused to save the track. Forget account and Connect Spotify again to grant the Liked Songs permission (user-library-modify). If it still fails, check your Spotify app permissions.", HttpStatusCode.Forbidden);
-        }
-    }
-
     internal async Task<SpotifyTrack?> SearchFirstAsync(string query, CancellationToken ct)
     {
         string path = "search?type=track&limit=1&q=" + Uri.EscapeDataString(query);
@@ -419,7 +491,8 @@ internal sealed class SpotifyApi
             "me/player/play?device_id=" + Uri.EscapeDataString(deviceId), new { uris = new[] { track.Uri } }, ct);
     }
 
-    internal async Task ControlAsync(PlaybackCommand command, string deviceId, CancellationToken ct)
+    internal async Task ControlAsync(PlaybackCommand command, string deviceId, CancellationToken ct,
+        Action? beforeSend = null)
     {
         var (method, endpoint) = command switch
         {
@@ -429,7 +502,70 @@ internal sealed class SpotifyApi
             PlaybackCommand.Next => (HttpMethod.Post, "next"),
             _ => throw new ArgumentOutOfRangeException(nameof(command))
         };
-        using var response = await SendAsync(method, $"me/player/{endpoint}?device_id=" + Uri.EscapeDataString(deviceId), null, ct);
+        using var response = await SendAsync(method, $"me/player/{endpoint}?device_id=" + Uri.EscapeDataString(deviceId), null, ct, beforeSend);
+    }
+
+    // Mode changes read the actual selected-device state. Do not infer the
+    // opposite of an unknown value, switch devices, or replay a toggle after
+    // an ambiguous failure. Spotify accepts explicit state-setting requests.
+    internal async Task<string> ChangePlaybackModeAsync(string deviceId, bool shuffle, string? mode,
+        Action checkAllowed, CancellationToken ct)
+    {
+        void Check()
+        {
+            ct.ThrowIfCancellationRequested();
+            checkAllowed();
+        }
+
+        if (shuffle && mode is not (null or "on" or "off" or "status") ||
+            !shuffle && mode is not (null or "off" or "context" or "track" or "status"))
+            throw new SpotifyException("Invalid playback mode.");
+        Check();
+        var before = await GetPlaybackAsync(ct, deviceId);
+        Check();
+        string label = shuffle ? "Shuffle" : "Repeat";
+        if (mode == "status") return before.DescribeModes();
+
+        string desired, current, desiredLabel;
+        if (shuffle)
+        {
+            if (before.ShuffleEnabled is not bool enabled)
+                throw new SpotifyException("Shuffle state is unavailable on the selected device. Start Spotify playback first.");
+            current = enabled ? "true" : "false";
+            desired = (mode is null ? !enabled : mode == "on") ? "true" : "false";
+            desiredLabel = SpotifyPlayback.ShuffleLabel(desired == "true");
+        }
+        else
+        {
+            if (before.RepeatMode is not ("off" or "context" or "track"))
+                throw new SpotifyException("Repeat state is unavailable on the selected device. Start Spotify playback first.");
+            current = before.RepeatMode;
+            desired = mode ?? (current switch { "off" => "context", "context" => "track", _ => "off" });
+            desiredLabel = SpotifyPlayback.RepeatLabel(desired);
+        }
+        if (desired == current) return before.DescribeModes();
+
+        string endpoint = shuffle ? "shuffle" : "repeat";
+        Check();
+        using (var response = await SendAsync(HttpMethod.Put,
+            $"me/player/{endpoint}?state={desired}&device_id=" + Uri.EscapeDataString(deviceId), null, ct, Check))
+        { }
+
+        // A 204 acknowledges the request, not necessarily an already updated
+        // playback snapshot. Read back once; no polling or repeated writes.
+        try
+        {
+            Check();
+            var after = await GetPlaybackAsync(ct, deviceId);
+            Check();
+            bool confirmed = shuffle ? after.ShuffleEnabled == (desired == "true") : after.RepeatMode == desired;
+            if (confirmed) return after.DescribeModes();
+        }
+        catch (Exception ex) when (ex is SpotifyException or HttpRequestException or OperationCanceledException or JsonException)
+        {
+            Log($"Playback mode readback unavailable: {ex.GetType().Name}.");
+        }
+        return $"{label}: {desiredLabel} requested (Spotify accepted; current state not yet confirmed). Use /nowplaying or status to check.";
     }
 
     // Only recover from an explicitly rejected device command (404). Do not
@@ -507,8 +643,14 @@ internal sealed class SpotifyApi
         var track = root.TryGetProperty("item", out var item) ? ParseTrack(item) : null;
         // Preserve the reported playback flag even for non-track/unknown media.
         // Metadata consumers still clear the Discord display when Track is null.
+        bool? shuffle = root.TryGetProperty("shuffle_state", out var shuffleState) ? shuffleState.ValueKind switch
+        {
+            JsonValueKind.True => true, JsonValueKind.False => false, _ => null
+        } : null;
+        string? repeat = String(root, "repeat_state");
+        if (repeat is not ("off" or "context" or "track")) repeat = null;
         return new(track, True(root, "is_playing"), NonNegativeInt(root, "progress_ms"),
-            track is null ? null : NonNegativeInt(item, "duration_ms"));
+            track is null ? null : NonNegativeInt(item, "duration_ms"), shuffle, repeat);
     }
 
     private static SpotifyTrack? ParseTrack(JsonElement item)

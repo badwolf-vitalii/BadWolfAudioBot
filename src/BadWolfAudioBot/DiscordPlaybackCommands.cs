@@ -1,11 +1,24 @@
 using Discord;
 using Discord.WebSocket;
+using BadWolfAudioBot.Spotify;
 
 namespace BadWolfAudioBot;
 
-internal enum ChatPlaybackAction { Play, Stop, Pause, Resume, Next, Previous, Volume, VolumeUp, VolumeDown, Like, NowPlaying }
+internal enum ChatPlaybackAction { Play, Pause, Resume, Next, Previous, Volume, VolumeUp, VolumeDown, Like, Unlike, NowPlaying, Playlist, Shuffle, Repeat }
 
-internal sealed record ChatPlaybackRequest(ChatPlaybackAction Action, string? Song = null, int? Level = null);
+internal sealed record ChatPlaybackRequest(ChatPlaybackAction Action, string? Song = null, int? Level = null,
+    ulong? PlaylistUserId = null, string? PlaylistName = null, string? Mode = null,
+    PlaylistSelection? Selection = null, TransportControlOffer? Transport = null);
+
+internal sealed record ChatPlaybackReply(string Text, PlaylistChoiceOffer? Offer = null,
+    TransportControlOffer? Transport = null)
+{
+    public static implicit operator ChatPlaybackReply(string text) => new(text);
+}
+
+internal sealed record PlaylistChoiceOffer(IReadOnlyList<SpotifyPlaylist> Candidates, Func<bool> IsCurrent);
+internal sealed record PlaylistSelection(SpotifyPlaylist Playlist, Func<bool> IsCurrent);
+internal sealed record TransportControlOffer(Func<bool> IsCurrent);
 
 internal static class ChatPlaybackAccess
 {
@@ -22,9 +35,12 @@ internal sealed class DiscordPlaybackCommands : IDisposable
     private static readonly (string Name, string Description, ChatPlaybackAction Action)[] Definitions =
     [
         ("play", "Play a Spotify track link or search for the first matching track", ChatPlaybackAction.Play),
-        ("like", "Save the current track to the controller account's Liked Songs", ChatPlaybackAction.Like),
-        ("nowplaying", "Show the current Spotify track and playback progress", ChatPlaybackAction.NowPlaying),
-        ("stop", "Stop playback (pause without disconnecting the bot)", ChatPlaybackAction.Stop),
+        ("playlist", "Play your playlist, a Discord member’s playlist or a Spotify playlist by name or link", ChatPlaybackAction.Playlist),
+        ("like", "Add the current track to your personal playlist on the controller account", ChatPlaybackAction.Like),
+        ("unlike", "Remove the current track from your personal playlist", ChatPlaybackAction.Unlike),
+        ("nowplaying", "Show the current Spotify track, progress, shuffle and repeat", ChatPlaybackAction.NowPlaying),
+        ("shuffle", "Toggle shuffle or select on/off/status", ChatPlaybackAction.Shuffle),
+        ("repeat", "Cycle repeat or select off/context/track/status", ChatPlaybackAction.Repeat),
         ("pause", "Pause the current track", ChatPlaybackAction.Pause),
         ("resume", "Resume the current track", ChatPlaybackAction.Resume),
         ("next", "Skip to the next track", ChatPlaybackAction.Next),
@@ -34,18 +50,33 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         ("volumedown", "Decrease Discord streaming volume by 10 percentage points", ChatPlaybackAction.VolumeDown)
     ];
 
+    private static readonly (string Name, ChatPlaybackAction Action)[] ContextDefinitions =
+    [
+        ("Play / Resume", ChatPlaybackAction.Resume),
+        ("Pause", ChatPlaybackAction.Pause),
+        ("Next", ChatPlaybackAction.Next),
+        ("Previous", ChatPlaybackAction.Previous),
+        ("Toggle Shuffle", ChatPlaybackAction.Shuffle),
+        ("Cycle Repeat", ChatPlaybackAction.Repeat),
+        ("Playback status", ChatPlaybackAction.NowPlaying)
+    ];
+
     private readonly DiscordSocketClient socket;
-    private readonly Func<SocketSlashCommand, ChatPlaybackRequest, Task<string>> execute;
+    private readonly Func<SocketInteraction, ChatPlaybackRequest, Task<ChatPlaybackReply>> execute;
+    private readonly PlaylistChoiceRegistry choices = new();
+    private readonly TransportControlRegistry transport = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly Dictionary<ulong, Task> registrations = new();
     private bool disposed;
 
     internal DiscordPlaybackCommands(DiscordSocketClient socket,
-        Func<SocketSlashCommand, ChatPlaybackRequest, Task<string>> execute)
+        Func<SocketInteraction, ChatPlaybackRequest, Task<ChatPlaybackReply>> execute)
     {
         this.socket = socket;
         this.execute = execute;
         socket.SlashCommandExecuted += OnSlashCommand;
+        socket.UserCommandExecuted += OnUserCommand;
+        socket.ButtonExecuted += OnButton;
     }
 
     internal static SlashCommandBuilder[] BuildCommands() => Definitions.Select(definition =>
@@ -54,6 +85,21 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         if (definition.Action == ChatPlaybackAction.Play)
             builder.AddOption("song", ApplicationCommandOptionType.String, "Song title, artist, Spotify track link or track URI",
                 isRequired: true, minLength: 1, maxLength: 500);
+        if (definition.Action == ChatPlaybackAction.Playlist)
+        {
+            builder.AddOption("user", ApplicationCommandOptionType.User, "Discord member whose playlist to play; omit for your own", isRequired: false);
+            builder.AddOption("name", ApplicationCommandOptionType.String, "Spotify playlist name or direct playlist link/URI",
+                isRequired: false, minLength: 1, maxLength: 250);
+        }
+        if (definition.Action == ChatPlaybackAction.Shuffle)
+            builder.AddOption(new SlashCommandOptionBuilder().WithName("state")
+                .WithDescription("On, off, or show status; omit to toggle").WithType(ApplicationCommandOptionType.String)
+                .WithRequired(false).AddChoice("On", "on").AddChoice("Off", "off").AddChoice("Status", "status"));
+        if (definition.Action == ChatPlaybackAction.Repeat)
+            builder.AddOption(new SlashCommandOptionBuilder().WithName("mode")
+                .WithDescription("Repeat mode; omit to cycle").WithType(ApplicationCommandOptionType.String)
+                .WithRequired(false).AddChoice("Off", "off").AddChoice("Playlist / album", "context")
+                .AddChoice("Track", "track").AddChoice("Status", "status"));
         if (definition.Action == ChatPlaybackAction.Volume)
             builder.AddOption("level", ApplicationCommandOptionType.Integer, "Stream volume (0-100); omit to show it",
                 isRequired: false, minValue: 0, maxValue: 100);
@@ -63,7 +109,15 @@ internal sealed class DiscordPlaybackCommands : IDisposable
     internal static bool TryParse(string name, string? song, out ChatPlaybackRequest? request) =>
         TryParse(name, song, null, out request);
 
-    internal static bool TryParse(string name, string? song, long? level, out ChatPlaybackRequest? request)
+    internal static bool TryParse(string name, string? song, long? level, out ChatPlaybackRequest? request) =>
+        TryParse(name, song, level, null, null, out request);
+
+    internal static bool TryParse(string name, string? song, long? level, ulong? playlistUserId,
+        string? playlistName, out ChatPlaybackRequest? request) =>
+        TryParse(name, song, level, playlistUserId, playlistName, null, out request);
+
+    internal static bool TryParse(string name, string? song, long? level, ulong? playlistUserId,
+        string? playlistName, string? mode, out ChatPlaybackRequest? request)
     {
         request = null;
         foreach (var definition in Definitions)
@@ -75,12 +129,44 @@ internal sealed class DiscordPlaybackCommands : IDisposable
                 if (query.Length is 0 or > 500) return false;
                 request = new(definition.Action, query);
             }
+            else if (definition.Action == ChatPlaybackAction.Playlist)
+            {
+                string? query = playlistName?.Trim();
+                if (playlistUserId == 0 || query is { Length: 0 or > 250 } ||
+                    (playlistUserId.HasValue && query is not null)) return false;
+                request = new(definition.Action, PlaylistUserId: playlistUserId, PlaylistName: query);
+            }
+            else if (definition.Action is ChatPlaybackAction.Shuffle or ChatPlaybackAction.Repeat)
+            {
+                if (definition.Action == ChatPlaybackAction.Shuffle && mode is not (null or "on" or "off" or "status") ||
+                    definition.Action == ChatPlaybackAction.Repeat && mode is not (null or "off" or "context" or "track" or "status"))
+                    return false;
+                request = new(definition.Action, Mode: mode);
+            }
             else if (definition.Action == ChatPlaybackAction.Volume)
             {
                 if (level is < 0 or > 100) return false;
                 request = new(definition.Action, Level: (int?)level);
             }
             else request = new(definition.Action);
+            return true;
+        }
+        return false;
+    }
+
+    internal static UserCommandBuilder[] BuildContextCommands() => ContextDefinitions
+        .Select(x => new UserCommandBuilder().WithName(x.Name)).ToArray();
+
+    // Discord displays user context commands for users generally, not just
+    // this bot. Reject a command targeting another user or another bot.
+    internal static bool TryParseContext(string name, ulong? botId, ulong targetId, out ChatPlaybackRequest? request)
+    {
+        request = null;
+        if (!botId.HasValue || targetId != botId.Value) return false;
+        foreach (var definition in ContextDefinitions)
+        {
+            if (definition.Name != name) continue;
+            request = new(definition.Action);
             return true;
         }
         return false;
@@ -117,12 +203,182 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         }
     }
 
+    internal static bool IsRetiredCommand(string name, ApplicationCommandType type) =>
+        type == ApplicationCommandType.Slash && name == "stop";
+
     private static async Task RegisterCoreAsync(SocketGuild guild, CancellationToken ct)
     {
+        // Upserts do not remove obsolete commands. Remove only the retired
+        // guild slash command, leaving unrelated application commands intact.
+        var existing = await guild.GetApplicationCommandsAsync(options: new RequestOptions { CancelToken = ct });
+        foreach (var command in existing.Where(command => IsRetiredCommand(command.Name, command.Type)))
+        {
+            ct.ThrowIfCancellationRequested();
+            await command.DeleteAsync(new RequestOptions { CancelToken = ct });
+        }
         foreach (var builder in BuildCommands())
         {
             ct.ThrowIfCancellationRequested();
             await guild.CreateApplicationCommandAsync(builder.Build(), new RequestOptions { CancelToken = ct });
+        }
+        foreach (var builder in BuildContextCommands())
+        {
+            ct.ThrowIfCancellationRequested();
+            await guild.CreateApplicationCommandAsync(builder.Build(), new RequestOptions { CancelToken = ct });
+        }
+    }
+
+    private Task OnUserCommand(SocketUserCommand interaction)
+    {
+        if (disposed || !ContextDefinitions.Any(x => x.Name == interaction.CommandName)) return Task.CompletedTask;
+        _ = HandleUserCommandAsync(interaction);
+        return Task.CompletedTask;
+    }
+
+    private async Task HandleUserCommandAsync(SocketUserCommand interaction)
+    {
+        try
+        {
+            await interaction.DeferAsync(ephemeral: true);
+            ChatPlaybackReply result;
+            if (disposed) result = "The desktop controller is disconnecting.";
+            else if (!TryParseContext(interaction.CommandName, socket.CurrentUser?.Id, interaction.Data.Member.Id, out var request))
+                result = "Use this command on the BadWolfAudioBot user.";
+            else result = await execute(interaction, request!);
+            await ReplyAsync(interaction, result);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Write("Discord commands", $"Context interaction failed: {ex.GetType().Name}.");
+        }
+    }
+
+    private static string LimitReply(string text) => text.Length > 1800 ? text[..1800] + "…" : text;
+
+    private async Task ReplyAsync(SocketInteraction interaction, ChatPlaybackReply result)
+    {
+        if (result.Offer is { } offer && interaction.GuildId is ulong guildId && !disposed)
+        {
+            string key = choices.Create(interaction.User.Id, guildId, offer);
+            try
+            {
+                // Leave the Spotify links bare: Discord's full native previews
+                // remain visible so listeners can inspect the songs.
+                await interaction.FollowupAsync(LimitReply(result.Text), ephemeral: true,
+                    allowedMentions: AllowedMentions.None,
+                    components: PlaylistChoiceRegistry.BuildButtons(key, offer.Candidates.Count));
+            }
+            catch { choices.Remove(key); throw; }
+        }
+        else if (result.Transport is { } controls && interaction.GuildId is ulong transportGuild && !disposed)
+        {
+            string key = transport.Create(interaction.User.Id, transportGuild, controls);
+            try
+            {
+                await interaction.FollowupAsync(LimitReply(result.Text), ephemeral: true,
+                    allowedMentions: AllowedMentions.None, components: TransportControlRegistry.BuildButtons(key));
+            }
+            catch { transport.Remove(key); throw; }
+        }
+        else await interaction.FollowupAsync(LimitReply(result.Text), ephemeral: true,
+            allowedMentions: AllowedMentions.None);
+    }
+
+    private Task OnButton(SocketMessageComponent interaction)
+    {
+        if (PlaylistChoiceRegistry.IsChoiceButton(interaction.Data.CustomId))
+            _ = HandleButtonAsync(interaction);
+        else if (TransportControlRegistry.IsControlButton(interaction.Data.CustomId))
+            _ = HandleTransportButtonAsync(interaction);
+        return Task.CompletedTask;
+    }
+
+    private async Task HandleButtonAsync(SocketMessageComponent interaction)
+    {
+        try
+        {
+            if (disposed)
+            {
+                await interaction.RespondAsync("The desktop controller is disconnecting.", ephemeral: true);
+                return;
+            }
+            if (!choices.TryTake(interaction.Data.CustomId, interaction.User.Id,
+                interaction.GuildId, out var selection, out string error))
+            {
+                await interaction.RespondAsync(error, ephemeral: true, allowedMentions: AllowedMentions.None);
+                return;
+            }
+
+            // Type 6 acknowledgement updates the original ephemeral message.
+            // The registry has already consumed the choice, so even
+            // simultaneous clicks cannot replay it.
+            await interaction.DeferAsync();
+            string result;
+            if (selection is null) result = "Playlist selection cancelled.";
+            else if (disposed) result = "The desktop controller is disconnecting.";
+            else result = (await execute(interaction, new ChatPlaybackRequest(ChatPlaybackAction.Playlist,
+                PlaylistName: selection.Playlist.Link, Selection: selection))).Text;
+            await interaction.ModifyOriginalResponseAsync(message =>
+            {
+                message.Content = LimitReply(result);
+                message.Components = new ComponentBuilder().Build();
+                message.AllowedMentions = AllowedMentions.None;
+            });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Write("Discord commands", $"Playlist selection failed: {ex.GetType().Name}.");
+        }
+    }
+
+    private async Task HandleTransportButtonAsync(SocketMessageComponent interaction)
+    {
+        try
+        {
+            if (disposed)
+            {
+                await interaction.RespondAsync("The desktop controller is disconnecting.", ephemeral: true);
+                return;
+            }
+            if (!transport.TryTake(interaction.Data.CustomId, interaction.User.Id, interaction.GuildId,
+                out var request, out string error))
+            {
+                await interaction.RespondAsync(error, ephemeral: true, allowedMentions: AllowedMentions.None);
+                return;
+            }
+
+            // Consume this revision before dispatching. Only one click can
+            // execute, even if a stale component event is delivered twice.
+            // Every completed action gets a new revision in the same message.
+            await interaction.DeferAsync();
+            ChatPlaybackReply result = disposed
+                ? new("The desktop controller is disconnecting.")
+                : await execute(interaction, request!);
+            string? key = null;
+            var components = new ComponentBuilder().Build();
+            if (!disposed && result.Transport is { } controls && interaction.GuildId is ulong guildId)
+            {
+                key = transport.Create(interaction.User.Id, guildId, controls);
+                components = TransportControlRegistry.BuildButtons(key);
+            }
+            try
+            {
+                await interaction.ModifyOriginalResponseAsync(message =>
+                {
+                    message.Content = LimitReply(result.Text);
+                    message.Components = components;
+                    message.AllowedMentions = AllowedMentions.None;
+                });
+            }
+            catch
+            {
+                if (key is not null) transport.Remove(key);
+                throw;
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Write("Discord commands", $"Transport interaction failed: {ex.GetType().Name}.");
         }
     }
 
@@ -142,13 +398,25 @@ internal sealed class DiscordPlaybackCommands : IDisposable
             string? song = interaction.Data.Options.FirstOrDefault(x => x.Name == "song")?.Value as string;
             object? rawLevel = interaction.Data.Options.FirstOrDefault(x => x.Name == "level")?.Value;
             long? level = rawLevel switch { long value => value, int value => value, _ => null };
-            string result;
+            object? rawUser = interaction.Data.Options.FirstOrDefault(x => x.Name == "user")?.Value;
+            object? rawName = interaction.Data.Options.FirstOrDefault(x => x.Name == "name")?.Value;
+            ulong? playlistUserId = (rawUser as IUser)?.Id;
+            string? playlistName = rawName as string;
+            object? rawMode = interaction.Data.Options.FirstOrDefault(x => x.Name ==
+                (interaction.Data.Name == "shuffle" ? "state" : "mode"))?.Value;
+            string? mode = rawMode as string;
+            ChatPlaybackReply result;
             if (disposed) result = "The desktop controller is disconnecting.";
-            else if ((rawLevel is not null && level is null) || !TryParse(interaction.Data.Name, song, level, out var request))
-                result = "Invalid command argument. Enter a song title or a volume between 0 and 100.";
+            else if ((rawLevel is not null && level is null) || (rawUser is not null && playlistUserId is null) ||
+                (rawName is not null && playlistName is null) || (rawMode is not null && mode is null) ||
+                !TryParse(interaction.Data.Name, song, level, playlistUserId, playlistName, mode, out var request))
+                result = interaction.Data.Name == "playlist"
+                    ? "Use /playlist without arguments, or specify either user or name (not both)."
+                    : interaction.Data.Name is "shuffle" or "repeat"
+                        ? "Choose a supported playback mode or omit the option to toggle/cycle."
+                        : "Invalid command argument. Enter a song title or a volume between 0 and 100.";
             else result = await execute(interaction, request!);
-            if (result.Length > 1800) result = result[..1800] + "…";
-            await interaction.FollowupAsync(result, ephemeral: true, allowedMentions: AllowedMentions.None);
+            await ReplyAsync(interaction, result);
         }
         catch (Exception ex)
         {
@@ -162,6 +430,10 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         if (disposed) return;
         disposed = true;
         socket.SlashCommandExecuted -= OnSlashCommand;
+        socket.UserCommandExecuted -= OnUserCommand;
+        socket.ButtonExecuted -= OnButton;
+        choices.Clear();
+        transport.Clear();
         lifetime.Cancel();
         lifetime.Dispose();
     }

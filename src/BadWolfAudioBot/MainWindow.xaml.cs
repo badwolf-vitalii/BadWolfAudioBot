@@ -270,7 +270,7 @@ public partial class MainWindow : Window
             });
             client = socket;
             playbackCommands = new DiscordPlaybackCommands(socket, (interaction, request) =>
-                Dispatcher.InvokeAsync(new Func<Task<string>>(() =>
+                Dispatcher.InvokeAsync(new Func<Task<ChatPlaybackReply>>(() =>
                     ExecuteDiscordPlaybackAsync(socket, interaction, request))).Task.Unwrap());
             socket.Log += entry =>
             {
@@ -396,7 +396,7 @@ public partial class MainWindow : Window
         {
             await commands.EnsureRegisteredAsync(guild);
             if (IsCurrent())
-                DiscordCommandsStatus.Text = "Commands ready: /play, /like, /nowplaying, /stop, /pause, /resume, /next, /prev, /volume, /volumeup, /volumedown. Enable above and join the bot's live voice channel.";
+                DiscordCommandsStatus.Text = "Commands ready: /play, /playlist, /like, /unlike, /nowplaying, /shuffle, /repeat, /pause, /resume, /next, /prev, /volume, /volumeup, /volumedown. Enable above and join the bot's live voice channel. Right-click the bot > Apps for playback modes.";
         }
         catch (Exception ex)
         {
@@ -406,8 +406,8 @@ public partial class MainWindow : Window
         }
     }
 
-    private Task<string> ExecuteDiscordPlaybackAsync(DiscordSocketClient socket,
-        SocketSlashCommand interaction, ChatPlaybackRequest request)
+    private Task<ChatPlaybackReply> ExecuteDiscordPlaybackAsync(DiscordSocketClient socket,
+        SocketInteraction interaction, ChatPlaybackRequest request)
     {
         // Re-evaluate the live voice session before each outgoing playback command,
         // including the retry after Spotify device ID rotation.
@@ -425,12 +425,29 @@ public partial class MainWindow : Window
         }
 
         if (!Allowed() || streamStop is null)
-            return Task.FromResult("Playback commands must be enabled in BadWolfAudioBot. Join the bot's active voice channel first.");
+            return Task.FromResult<ChatPlaybackReply>("Playback commands must be enabled in BadWolfAudioBot. Join the bot's active voice channel first.");
         // Volume is relay-local and does not require Spotify authorization.
         // The dispatcher serializes updates with the desktop slider.
         if (DiscordPlaybackCommands.IsVolumeCommand(request.Action))
-            return Task.FromResult(ApplyStreamVolumeCommand(request));
-        return spotifyPanel.ExecuteChatCommandAsync(request, Allowed, streamStop.Token);
+            return Task.FromResult<ChatPlaybackReply>(ApplyStreamVolumeCommand(request));
+        var caller = socket.GetGuild(interaction.GuildId!.Value)?.GetUser(interaction.User.Id);
+        if (caller is null || activeChannelId is not ulong channelId)
+            return Task.FromResult<ChatPlaybackReply>("Playback commands are not available in this voice session.");
+        var identity = new DiscordRequestIdentity(interaction.Id, interaction.GuildId.Value, channelId,
+            caller.Id, caller.Username, caller.DisplayName);
+        DiscordRequestIdentity? playlistOwner = null;
+        if (request.Action == ChatPlaybackAction.Playlist && request.PlaylistUserId is ulong targetId)
+        {
+            // Discord resolves the native User option; do not guess based on a
+            // nickname or require the target to be in the active voice channel.
+            var target = (interaction as SocketSlashCommand)?.Data.Options.FirstOrDefault(x => x.Name == "user")?.Value as IUser;
+            if (target is null || target.Id != targetId || target.IsBot)
+                return Task.FromResult<ChatPlaybackReply>("Select a Discord member using the user option.");
+            var guildUser = socket.GetGuild(interaction.GuildId.Value)?.GetUser(targetId) ?? target as SocketGuildUser;
+            playlistOwner = identity with { UserId = targetId, Username = target.Username,
+                DisplayName = guildUser?.DisplayName ?? target.Username };
+        }
+        return spotifyPanel.ExecuteChatCommandAsync(request, Allowed, streamStop.Token, identity, playlistOwner);
     }
 
     internal string ApplyStreamVolumeCommand(ChatPlaybackRequest request)
