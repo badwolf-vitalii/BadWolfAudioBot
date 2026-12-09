@@ -8,15 +8,17 @@ internal enum ChatPlaybackAction { Play, Stop, Pause, Resume, Next, Previous, Vo
 
 internal sealed record ChatPlaybackRequest(ChatPlaybackAction Action, string? Song = null, int? Level = null,
     ulong? PlaylistUserId = null, string? PlaylistName = null, string? Mode = null,
-    PlaylistSelection? Selection = null);
+    PlaylistSelection? Selection = null, TransportControlOffer? Transport = null);
 
-internal sealed record ChatPlaybackReply(string Text, PlaylistChoiceOffer? Offer = null)
+internal sealed record ChatPlaybackReply(string Text, PlaylistChoiceOffer? Offer = null,
+    TransportControlOffer? Transport = null)
 {
     public static implicit operator ChatPlaybackReply(string text) => new(text);
 }
 
 internal sealed record PlaylistChoiceOffer(IReadOnlyList<SpotifyPlaylist> Candidates, Func<bool> IsCurrent);
 internal sealed record PlaylistSelection(SpotifyPlaylist Playlist, Func<bool> IsCurrent);
+internal sealed record TransportControlOffer(Func<bool> IsCurrent);
 
 internal static class ChatPlaybackAccess
 {
@@ -63,6 +65,7 @@ internal sealed class DiscordPlaybackCommands : IDisposable
     private readonly DiscordSocketClient socket;
     private readonly Func<SocketInteraction, ChatPlaybackRequest, Task<ChatPlaybackReply>> execute;
     private readonly PlaylistChoiceRegistry choices = new();
+    private readonly TransportControlRegistry transport = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly Dictionary<ulong, Task> registrations = new();
     private bool disposed;
@@ -257,14 +260,26 @@ internal sealed class DiscordPlaybackCommands : IDisposable
             }
             catch { choices.Remove(key); throw; }
         }
+        else if (result.Transport is { } controls && interaction.GuildId is ulong transportGuild && !disposed)
+        {
+            string key = transport.Create(interaction.User.Id, transportGuild, controls);
+            try
+            {
+                await interaction.FollowupAsync(LimitReply(result.Text), ephemeral: true,
+                    allowedMentions: AllowedMentions.None, components: TransportControlRegistry.BuildButtons(key));
+            }
+            catch { transport.Remove(key); throw; }
+        }
         else await interaction.FollowupAsync(LimitReply(result.Text), ephemeral: true,
             allowedMentions: AllowedMentions.None);
     }
 
     private Task OnButton(SocketMessageComponent interaction)
     {
-        if (!PlaylistChoiceRegistry.IsChoiceButton(interaction.Data.CustomId)) return Task.CompletedTask;
-        _ = HandleButtonAsync(interaction);
+        if (PlaylistChoiceRegistry.IsChoiceButton(interaction.Data.CustomId))
+            _ = HandleButtonAsync(interaction);
+        else if (TransportControlRegistry.IsControlButton(interaction.Data.CustomId))
+            _ = HandleTransportButtonAsync(interaction);
         return Task.CompletedTask;
     }
 
@@ -303,6 +318,57 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         catch (Exception ex)
         {
             DiagnosticLog.Write("Discord commands", $"Playlist selection failed: {ex.GetType().Name}.");
+        }
+    }
+
+    private async Task HandleTransportButtonAsync(SocketMessageComponent interaction)
+    {
+        try
+        {
+            if (disposed)
+            {
+                await interaction.RespondAsync("The desktop controller is disconnecting.", ephemeral: true);
+                return;
+            }
+            if (!transport.TryTake(interaction.Data.CustomId, interaction.User.Id, interaction.GuildId,
+                out var request, out string error))
+            {
+                await interaction.RespondAsync(error, ephemeral: true, allowedMentions: AllowedMentions.None);
+                return;
+            }
+
+            // Consume this revision before dispatching. Only one click can
+            // execute, even if a stale component event is delivered twice.
+            // Every completed action gets a new revision in the same message.
+            await interaction.DeferAsync();
+            ChatPlaybackReply result = disposed
+                ? new("The desktop controller is disconnecting.")
+                : await execute(interaction, request!);
+            string? key = null;
+            var components = new ComponentBuilder().Build();
+            if (!disposed && result.Transport is { } controls && interaction.GuildId is ulong guildId)
+            {
+                key = transport.Create(interaction.User.Id, guildId, controls);
+                components = TransportControlRegistry.BuildButtons(key);
+            }
+            try
+            {
+                await interaction.ModifyOriginalResponseAsync(message =>
+                {
+                    message.Content = LimitReply(result.Text);
+                    message.Components = components;
+                    message.AllowedMentions = AllowedMentions.None;
+                });
+            }
+            catch
+            {
+                if (key is not null) transport.Remove(key);
+                throw;
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Write("Discord commands", $"Transport interaction failed: {ex.GetType().Name}.");
         }
     }
 
@@ -357,6 +423,7 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         socket.UserCommandExecuted -= OnUserCommand;
         socket.ButtonExecuted -= OnButton;
         choices.Clear();
+        transport.Clear();
         lifetime.Cancel();
         lifetime.Dispose();
     }

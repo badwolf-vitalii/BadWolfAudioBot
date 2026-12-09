@@ -573,7 +573,11 @@ public partial class SpotifyPanel : UserControl
         long generation = deviceGeneration;
         var device = await GetCommandDeviceAsync(current, generation, ct);
         device = await ExecuteDeviceCommandAsync(current, device, generation,
-            (target, token) => current.ControlAsync(command, target.Id, token), ct, allowed);
+            (target, token) => current.ControlAsync(command, target.Id, token, () =>
+            {
+                EnsureDeviceGeneration(generation);
+                CheckPlaybackAllowed(allowed, token);
+            }), ct, allowed);
         EnsureDeviceGeneration(generation);
         TrackStatus.Text = command + " requested on " + device.Name + ".";
         StatusText.Text = "Spotify accepted the playback command. Refresh to see the current track.";
@@ -585,12 +589,33 @@ public partial class SpotifyPanel : UserControl
         await RunAsync(ct => ControlCoreAsync(command, ct));
     }
 
+    // This guard is created and evaluated only on the WPF dispatcher.
+    // Bind controls to the current voice session, account and device, not
+    // the last track: Next/Previous deliberately change the current track.
+    private TransportControlOffer? CreateTransportOffer(CancellationToken voiceToken)
+    {
+        var current = api;
+        if (current?.HasSession != true || DeviceBox.SelectedItem is not SpotifyDevice device)
+            return null;
+        long generation = deviceGeneration;
+        return new(() => !closing && !voiceToken.IsCancellationRequested &&
+            ReferenceEquals(api, current) && current.HasSession && !browserNavigating &&
+            deviceGeneration == generation && (DeviceBox.SelectedItem as SpotifyDevice)?.Id == device.Id);
+    }
+
     // Both local and Discord commands use the same operation gate and device
     // recovery; remote commands cannot choose an unrelated device automatically.
     internal async Task<ChatPlaybackReply> ExecuteChatCommandAsync(ChatPlaybackRequest request, Func<bool> allowed,
         CancellationToken voiceSessionToken, DiscordRequestIdentity? identity = null,
         DiscordRequestIdentity? playlistOwner = null)
     {
+        if (request.Transport is { } controls)
+        {
+            if (!TransportControlRegistry.IsButtonAction(request.Action) || !controls.IsCurrent())
+                return "These playback controls have expired because the voice session or Spotify connection changed. Use a playback command again.";
+            var originalAllowed = allowed;
+            allowed = () => originalAllowed() && controls.IsCurrent();
+        }
         if ((request.Action is ChatPlaybackAction.Like or ChatPlaybackAction.Unlike or ChatPlaybackAction.Playlist) && identity is null)
             return "A Discord user identity is required for playlist commands.";
         // A button is authorized only for the original live voice session
@@ -654,7 +679,8 @@ public partial class SpotifyPanel : UserControl
     {
         if (closing || voiceSessionToken.IsCancellationRequested || !allowed())
             return "Playback commands are not available in this voice session.";
-        if (busy || browserNavigating) return "Spotify is busy. Try again shortly.";
+        if (busy || browserNavigating)
+            return new ChatPlaybackReply("Spotify is busy. Try again shortly.", Transport: request.Transport);
         if (api?.HasSession != true) return "Connect Spotify in BadWolfAudioBot first.";
         if (preferredDevice is null && DeviceBox.SelectedItem is not SpotifyDevice)
             return "Select a Spotify Connect device in BadWolfAudioBot first.";
@@ -664,6 +690,7 @@ public partial class SpotifyPanel : UserControl
 
         string result = "Spotify command failed. Check the desktop controller.";
         PlaylistChoiceOffer? offer = null;
+        TransportControlOffer? controls = null;
         await RunAsync(async shutdownToken =>
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(shutdownToken, voiceSessionToken);
@@ -675,6 +702,8 @@ public partial class SpotifyPanel : UserControl
                     if (outcome is not null) outcome.Status = "failed";
                     var track = await SearchAndPlayCoreAsync(request.Song!.Trim(), ct, allowed, outcome);
                     result = track is null ? "No tracks found." : "Playback requested: " + track.Label;
+                    if (track is not null && allowed() && !ct.IsCancellationRequested)
+                        controls = CreateTransportOffer(voiceSessionToken);
                 }
                 else if (request.Action == ChatPlaybackAction.Playlist)
                 {
@@ -817,6 +846,8 @@ public partial class SpotifyPanel : UserControl
                         _ => throw new ArgumentOutOfRangeException(nameof(request))
                     };
                     await ControlCoreAsync(command, ct, allowed);
+                    if (allowed() && !ct.IsCancellationRequested)
+                        controls = CreateTransportOffer(voiceSessionToken);
                     result = request.Action switch
                     {
                         ChatPlaybackAction.Stop => "Playback stopped (paused). The bot remains connected.",
@@ -841,7 +872,12 @@ public partial class SpotifyPanel : UserControl
                 StatusText.Text = result;
             }
         });
-        return new ChatPlaybackReply(result, offer);
+        // A recoverable error (including a busy operation) should not remove
+        // working controls. Never renew a panel whose guard or access failed.
+        if (controls is null && request.Transport is { } previous &&
+            !voiceSessionToken.IsCancellationRequested && allowed() && previous.IsCurrent())
+            controls = previous;
+        return new ChatPlaybackReply(result, offer, controls);
     }
 
     internal Task CloseAsync() => closeTask ??= CloseCoreAsync();

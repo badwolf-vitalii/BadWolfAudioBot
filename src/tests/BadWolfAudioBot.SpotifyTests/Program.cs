@@ -565,6 +565,23 @@ var state = await restored.GetPlaybackAsync(default);
 Check(state.Playing && state.Track?.Name == "First" && saved == "refresh2", "refresh without rotation preserves refresh token");
 handler.Add(HttpMethod.Post, "https://api.spotify.com/v1/me/player/next?device_id=device1", (r,b) => Reply(HttpStatusCode.NoContent));
 await restored.ControlAsync(PlaybackCommand.Next, "device1", default);
+int transportChecks = 0;
+handler.Add(HttpMethod.Post, "https://api.spotify.com/v1/me/player/next?device_id=device1", (r,b) => Reply(HttpStatusCode.Unauthorized));
+handler.Add(HttpMethod.Post, "https://accounts.spotify.com/api/token", (r,b) =>
+    Reply(HttpStatusCode.OK, """{"access_token":"access4","expires_in":3600}"""));
+try
+{
+    await restored.ControlAsync(PlaybackCommand.Next, "device1", default, () =>
+    {
+        if (++transportChecks == 2) throw new SpotifyException("Permission revoked");
+    });
+    throw new Exception("Stale transport command retried");
+}
+catch (SpotifyException ex)
+{
+    Check(ex.Message.Contains("Permission revoked") && transportChecks == 2,
+        "transport checks access again after OAuth refresh before retrying HTTP write");
+}
 handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player", (r,b) =>
     Reply(HttpStatusCode.TooManyRequests, """{"error":{"reason":"QUOTA_EXCEEDED"}}"""));
 try { await restored.GetPlaybackAsync(default); throw new Exception("Rate limit not reported"); }

@@ -491,7 +491,8 @@ internal sealed partial class SpotifyApi
             "me/player/play?device_id=" + Uri.EscapeDataString(deviceId), new { uris = new[] { track.Uri } }, ct);
     }
 
-    internal async Task ControlAsync(PlaybackCommand command, string deviceId, CancellationToken ct)
+    internal async Task ControlAsync(PlaybackCommand command, string deviceId, CancellationToken ct,
+        Action? beforeSend = null)
     {
         var (method, endpoint) = command switch
         {
@@ -501,7 +502,7 @@ internal sealed partial class SpotifyApi
             PlaybackCommand.Next => (HttpMethod.Post, "next"),
             _ => throw new ArgumentOutOfRangeException(nameof(command))
         };
-        using var response = await SendAsync(method, $"me/player/{endpoint}?device_id=" + Uri.EscapeDataString(deviceId), null, ct);
+        using var response = await SendAsync(method, $"me/player/{endpoint}?device_id=" + Uri.EscapeDataString(deviceId), null, ct, beforeSend);
     }
 
     // Mode changes read the actual selected-device state. Do not infer the

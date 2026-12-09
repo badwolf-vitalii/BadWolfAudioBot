@@ -427,6 +427,7 @@ internal static class Program
             now == new ChatPlaybackRequest(ChatPlaybackAction.NowPlaying), "parse nowplaying command");
         CheckNowPlayingPresentation();
         CheckPlaylistChoices();
+        CheckTransportControls();
         Check(DiscordPlaybackCommands.TryParse("volume", null, 0, out var mute) && mute!.Level == 0 &&
             DiscordPlaybackCommands.TryParse("volume", null, 100, out var full) && full!.Level == 100 &&
             DiscordPlaybackCommands.TryParse("volume", null, out var query) && query!.Level is null &&
@@ -457,6 +458,59 @@ internal static class Program
     {
         internal DateTimeOffset Now = DateTimeOffset.UnixEpoch;
         public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private static void CheckTransportControls()
+    {
+        var clock = new ChoiceClock();
+        var registry = new TransportControlRegistry(clock);
+        bool current = true;
+        var offer = new TransportControlOffer(() => current);
+        var actions = new[]
+        {
+            ("prev", ChatPlaybackAction.Previous), ("next", ChatPlaybackAction.Next),
+            ("play", ChatPlaybackAction.Resume), ("pause", ChatPlaybackAction.Pause),
+            ("stop", ChatPlaybackAction.Stop)
+        };
+        foreach (var (id, action) in actions)
+        {
+            string key = registry.Create(30, 10, offer);
+            _ = TransportControlRegistry.BuildButtons(key);
+            string button = TransportControlRegistry.ButtonId(key, id);
+            Check(TransportControlRegistry.IsControlButton(button) &&
+                !PlaylistChoiceRegistry.IsChoiceButton(button) &&
+                !registry.TryTake(button, 31, 10, out _, out _) &&
+                !registry.TryTake(button, 30, 11, out _, out _) &&
+                !registry.TryTake(TransportControlRegistry.ButtonId(key, "unknown"), 30, 10, out _, out _),
+                "transport buttons reject other users, guilds and invalid actions: " + id);
+            Check(registry.TryTake(button, 30, 10, out var request, out _) &&
+                request?.Action == action && request.Song is null &&
+                ReferenceEquals(request.Transport, offer) &&
+                !registry.TryTake(button, 30, 10, out _, out _),
+                "transport action maps to the existing playback command once: " + id);
+        }
+
+        string revision = registry.Create(30, 10, offer);
+        int executed = 0;
+        Parallel.For(0, 10, worker =>
+        {
+            if (registry.TryTake(TransportControlRegistry.ButtonId(revision, "next"), 30, 10, out _, out _))
+                Interlocked.Increment(ref executed);
+        });
+        Check(executed == 1, "simultaneous transport clicks cannot skip twice");
+        string refreshed = registry.Create(30, 10, offer);
+        Check(registry.TryTake(TransportControlRegistry.ButtonId(refreshed, "next"), 30, 10, out var next, out _) &&
+            next?.Transport?.IsCurrent() == true, "replacement controls allow subsequent clicks");
+        current = false;
+        Check(next!.Transport!.IsCurrent() == false, "transport session guard remains live");
+        refreshed = registry.Create(30, 10, offer);
+        clock.Now += TransportControlRegistry.Lifetime;
+        Check(!registry.TryTake(TransportControlRegistry.ButtonId(refreshed, "play"), 30, 10, out _, out _),
+            "idle transport controls expire");
+        refreshed = registry.Create(30, 10, offer);
+        registry.Clear();
+        Check(!registry.TryTake(TransportControlRegistry.ButtonId(refreshed, "stop"), 30, 10, out _, out _),
+            "disconnect clears transport controls");
     }
 
     private static void CheckPlaylistChoices()
@@ -612,13 +666,13 @@ internal static class Program
             ChatPlaybackReply? lastReply = null;
             string Execute(ChatPlaybackAction action, string? song = null, Func<bool>? allowed = null,
                 CancellationToken token = default, string? playlistName = null, ulong? playlistUserId = null, string? mode = null,
-                PlaylistSelection? selection = null)
+                PlaylistSelection? selection = null, TransportControlOffer? transportControl = null)
             {
                 var identity = new DiscordRequestIdentity(++requestId, 10, 20, 30, "alice", "Alice");
                 var member = playlistUserId is ulong target
                     ? identity with { UserId = target, Username = "bob", DisplayName = "Bob" } : null;
                 var task = spotify.ExecuteChatCommandAsync(new(action, song, PlaylistUserId: playlistUserId,
-                    PlaylistName: playlistName, Mode: mode, Selection: selection),
+                    PlaylistName: playlistName, Mode: mode, Selection: selection, Transport: transportControl),
                     allowed ?? (() => true), token, identity, member);
                 PumpUntil(() => task.IsCompleted, TimeSpan.FromSeconds(10), "Discord command completes: " + action);
                 lastReply = task.GetAwaiter().GetResult();
@@ -627,6 +681,8 @@ internal static class Program
             Check(Execute(ChatPlaybackAction.Play, "Artist - Track").Contains("Test track") &&
                 handler.LastWrite == "play" && handler.LastBody.Contains("spotify:track:test"),
                 "remote play searches and sends the first result to the selected device");
+            Check(lastReply?.Transport?.IsCurrent() == true && lastReply.Offer is null,
+                "play response includes live transport controls");
             foreach (var (action, endpoint) in new[]
             {
                 (ChatPlaybackAction.Stop, "pause"), (ChatPlaybackAction.Pause, "pause"),
@@ -637,10 +693,40 @@ internal static class Program
                 string result = Execute(action);
                 Check(handler.LastWrite == endpoint && !result.Contains("failed"),
                     "remote " + action + " uses the existing playback API");
+                Check(lastReply?.Transport?.IsCurrent() == true && lastReply.Offer is null,
+                    "transport reply includes the five reusable controls: " + action);
+            }
+            using (var transportSession = new CancellationTokenSource())
+            {
+                Execute(ChatPlaybackAction.Next, token: transportSession.Token);
+                var transportOffer = lastReply!.Transport!;
+                var transportRegistry = new TransportControlRegistry();
+                int beforeTransport = handler.Writes;
+                string revision = transportRegistry.Create(30, 10, transportOffer);
+                Check(transportRegistry.TryTake(TransportControlRegistry.ButtonId(revision, "play"), 30, 10, out var playButton, out _) &&
+                    playButton is not null, "select Play from transport response");
+                Check(Execute(playButton!.Action, token: transportSession.Token, transportControl: playButton.Transport)
+                    .Contains("resumed") && handler.LastWrite == "play" && handler.Writes == beforeTransport + 1 &&
+                    lastReply!.Transport?.IsCurrent() == true,
+                    "Play button resumes without searching and refreshes the same panel");
+                revision = transportRegistry.Create(30, 10, lastReply!.Transport!);
+                Check(transportRegistry.TryTake(TransportControlRegistry.ButtonId(revision, "next"), 30, 10, out var nextButton, out _) &&
+                    nextButton is not null, "select Next from refreshed panel");
+                Check(Execute(nextButton!.Action, token: transportSession.Token, transportControl: nextButton.Transport)
+                    .Contains("Next track requested") && handler.LastWrite == "next" && handler.Writes == beforeTransport + 2,
+                    "Next button remains usable after Play");
+                Check(Execute(ChatPlaybackAction.Stop, allowed: () => false, token: transportSession.Token,
+                    transportControl: transportOffer).Contains("not available") && handler.Writes == beforeTransport + 2 &&
+                    lastReply!.Transport is null, "transport button rechecks voice access and removes denied controls");
+                transportSession.Cancel();
+                Check(Execute(ChatPlaybackAction.Next, transportControl: transportOffer).Contains("expired") &&
+                    handler.Writes == beforeTransport + 2 && lastReply!.Transport is null,
+                    "controls from an ended stream cannot operate a new session");
             }
             Check(Execute(ChatPlaybackAction.Play, "https://open.spotify.com/track/0123456789ABCDEFGHIJKL?si=test").Contains("Linked track") &&
                 handler.LastWrite == "play" && handler.LastBody.Contains("spotify:track:0123456789ABCDEFGHIJKL"),
                 "remote play resolves direct track link");
+            Check(lastReply?.Transport?.IsCurrent() == true, "direct-track play response includes controls");
             handler.CurrentTrack = true;
             int writesBeforeNowPlaying = handler.Writes;
             string nowPlaying = Execute(ChatPlaybackAction.NowPlaying);
