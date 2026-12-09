@@ -87,7 +87,7 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         if (definition.Action == ChatPlaybackAction.Playlist)
         {
             builder.AddOption("user", ApplicationCommandOptionType.User, "Discord member whose playlist to play; omit for your own", isRequired: false);
-            builder.AddOption("name", ApplicationCommandOptionType.String, "Spotify playlist name or direct playlist link/URI",
+            builder.AddOption("name", ApplicationCommandOptionType.String, "Spotify playlist name, Liked Songs, or direct playlist link/URI",
                 isRequired: false, minLength: 1, maxLength: 250);
         }
         if (definition.Action == ChatPlaybackAction.Shuffle)

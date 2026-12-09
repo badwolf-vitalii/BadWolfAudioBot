@@ -809,6 +809,30 @@ public partial class SpotifyPanel : UserControl
                             throw new SpotifyException("This playlist selection has expired. Run /playlist again.");
                     }
                     CheckPlaylistAccess();
+                    if (request.Selection is null && SpotifyApi.IsLikedSongsName(request.PlaylistName))
+                    {
+                        StatusText.Text = "Loading Liked Songs…";
+                        if (outcome is not null) outcome.CollectionName = "Liked Songs";
+                        var tracks = await current.ReadLikedSongsAsync(CheckPlaylistAccess, ct);
+                        CheckPlaylistAccess();
+                        if (tracks.Count == 0)
+                        {
+                            if (outcome is not null) outcome.Status = "not_found";
+                            result = "Liked Songs contains no playable tracks.";
+                        }
+                        else
+                        {
+                            device = await ExecuteDeviceCommandAsync(current, device, generation,
+                                (target, token) => current.PlayLikedSongsAsync(tracks, target.Id, token, CheckPlaylistAccess), ct, allowed);
+                            if (outcome is not null) outcome.Status = "accepted";
+                            EnsureDeviceGeneration(generation);
+                            TrackText.Text = "Liked Songs";
+                            TrackStatus.Text = "Liked Songs playback requested on " + device.Name + ".";
+                            result = $"Playback requested: Liked Songs ({tracks.Count} playable tracks).";
+                        }
+                        StatusText.Text = result;
+                        return;
+                    }
                     var member = playlistOwner ?? identity!;
                     StatusText.Text = "Resolving Spotify playlist…";
                     SpotifyPlaylist? playlist;

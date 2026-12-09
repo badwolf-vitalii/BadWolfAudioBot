@@ -107,6 +107,43 @@ internal static class TelegramTests
             "write failure identifies track and missing scope"); }
         Check(handler.Remaining == 0, "all expected Spotify library requests consumed");
 
+        Check(SpotifyApi.IsLikedSongsName(" liked SONGS ") && !SpotifyApi.IsLikedSongsName("My Liked Songs") &&
+            !SpotifyApi.IsLikedSongsName(null), "only exact Liked Songs name selects the special library");
+        handler.Add(HttpMethod.Get, prefix + "me/tracks?limit=50&offset=0", (_, _) =>
+            Reply(HttpStatusCode.OK, """
+                {"items":[{"track":{"uri":"spotify:track:0123456789ABCDEFGHIJKL"}},
+                          {"track":{"uri":"spotify:track:0123456789ABCDEFGHIJKM","is_playable":false}},
+                          {"track":{"uri":"spotify:local:Artist:Album:Track:180","is_local":true}},
+                          {"track":null}],"next":"https://untrusted.invalid/page"}
+                """));
+        handler.Add(HttpMethod.Get, prefix + "me/tracks?limit=50&offset=50", (_, _) =>
+            Reply(HttpStatusCode.OK, """
+                {"items":[{"track":{"uri":"spotify:track:0123456789ABCDEFGHIJKL"}},
+                          {"track":{"uri":"spotify:track:0123456789ABCDEFGHIJKN"}}],"next":null}
+                """));
+        var liked = await api.ReadLikedSongsAsync(() => { }, default);
+        Check(liked.SequenceEqual(new[] { "spotify:track:" + TrackId, "spotify:track:0123456789ABCDEFGHIJKN" }),
+            "read all Liked Songs pages, preserving order and excluding unavailable, local and duplicate tracks");
+        handler.Add(HttpMethod.Put, prefix + "me/player/play?device_id=test-device", (request, body) =>
+        {
+            using var json = JsonDocument.Parse(body);
+            Check(json.RootElement.GetProperty("uris").EnumerateArray().Select(x => x.GetString()).SequenceEqual(liked) &&
+                !json.RootElement.TryGetProperty("context_uri", out _), "Liked Songs playback uses the official ordered URI array");
+            return Reply(HttpStatusCode.NoContent);
+        });
+        await api.PlayLikedSongsAsync(liked, "test-device", default, () => { });
+        try { await api.PlayLikedSongsAsync([], "test-device", default, () => { }); throw new Exception("Empty collection played"); }
+        catch (SpotifyException ex) { Check(ex.Message.Contains("no playable"), "empty Liked Songs does not change playback"); }
+        handler.Add(HttpMethod.Get, prefix + "me/tracks?limit=50&offset=0", (_, _) =>
+            Reply(HttpStatusCode.OK, """{"items":[],"next":"https://api.spotify.com/v1/me/tracks?offset=50"}"""));
+        try { await api.ReadLikedSongsAsync(() => { }, default); throw new Exception("Invalid page accepted"); }
+        catch (SpotifyException ex) { Check(ex.Message.Contains("pagination"), "incomplete pagination fails without playing a partial list"); }
+        handler.Add(HttpMethod.Get, prefix + "me/tracks?limit=50&offset=0", (_, _) =>
+            Reply(HttpStatusCode.Forbidden, """{"error":{"message":"Insufficient client scope"}}"""));
+        try { await api.ReadLikedSongsAsync(() => { }, default); throw new Exception("Missing read scope accepted"); }
+        catch (SpotifyException ex) { Check(ex.Message.Contains("user-library-read"), "Liked Songs playback explains missing library scope"); }
+        Check(handler.Remaining == 0, "no playlist changes or extra requests for Liked Songs playback");
+
         // Test a Telegram batch and subsequent acknowledgement without real
         // credentials. Group messages, bot senders and duplicates are ignored.
         var telegramHandler = new QueueHandler();

@@ -921,6 +921,12 @@ internal static class Program
             Check(Execute(ChatPlaybackAction.Playlist, playlistName: "Public Rock").Contains("playlist 'Public Rock'") &&
                 handler.LastBody.Contains("spotify:playlist:4444444444444444444444"),
                 "remote playlist searches Spotify catalog when the name is absent from the library");
+            int searchesBeforeLiked = handler.PlaylistSearches;
+            Check(Execute(ChatPlaybackAction.Playlist, playlistName: "lIkEd SoNgS").Contains("Liked Songs (2 playable tracks)") &&
+                handler.LastWrite == "play" && handler.LastBody.Contains("spotify:track:0123456789ABCDEFGHIJKL") &&
+                handler.LastBody.Contains("spotify:track:0123456789ABCDEFGHIJKM") &&
+                !handler.LastBody.Contains("context_uri") && handler.PlaylistSearches == searchesBeforeLiked,
+                "remote Liked Songs command reads account library instead of searching playlists");
             using var choiceSession = new CancellationTokenSource();
             int beforeChoice = handler.Writes;
             string choicesText = Execute(ChatPlaybackAction.Playlist, playlistName: "Ambiguous Mix", token: choiceSession.Token);
@@ -1000,7 +1006,7 @@ internal static class Program
                 counts.Clear();
                 using (var rows = command.ExecuteReader())
                     while (rows.Read()) counts.Add(rows.GetString(0), rows.GetInt64(1));
-                Check(counts.Count == 3 && counts["accepted"] == 5 && counts["not_found"] == 1 && counts["rejected"] == 1,
+                Check(counts.Count == 3 && counts["accepted"] == 6 && counts["not_found"] == 1 && counts["rejected"] == 1,
                     "live controller records playlist launches and failures separately from individual tracks");
             }
             using var cancelled = new CancellationTokenSource();
@@ -1083,6 +1089,9 @@ internal static class Program
                     break;
                 case "https://api.spotify.com/v1/tracks/0123456789ABCDEFGHIJKL" when request.Method == HttpMethod.Get:
                     body = """{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Linked track"}""";
+                    break;
+                case "https://api.spotify.com/v1/me/tracks?limit=50&offset=0" when request.Method == HttpMethod.Get:
+                    body = """{"items":[{"track":{"uri":"spotify:track:0123456789ABCDEFGHIJKL"}},{"track":{"uri":"spotify:track:0123456789ABCDEFGHIJKM"}}],"next":null}""";
                     break;
                 case "https://api.spotify.com/v1/me/playlists?limit=50&offset=0" when request.Method == HttpMethod.Get:
                     body = PlaylistExists
