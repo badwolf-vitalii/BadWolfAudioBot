@@ -340,7 +340,7 @@ public partial class MainWindow : Window
                 {
                     if (client != socket || closing || busy) return;
                     UpdateControls();
-                    if (streamStop is null) StatusText.Text = "Discord gateway connected.";
+                    if (streamStop is null && gatewayRecoveryFatal is null) StatusText.Text = "Discord gateway connected.";
                 });
                 return Task.CompletedTask;
             };
@@ -848,13 +848,18 @@ public partial class MainWindow : Window
                         // sender, rather than after slow transport cleanup.
                         streaming = false;
                         attempt.End();
+                        if (!stop.IsCancellationRequested)
+                        {
+                            recovering = true;
+                            StatusText.Text = "Audio relay ended; completing teardown before recovery…";
+                        }
                         UpdateControls();
                     });
                 }
-                catch (Exception ex) when (attempt.Interruption is not null &&
-                    ex is not RelayCleanupException && !stop.IsCancellationRequested)
+                catch (Exception ex) when (ex is not RelayCleanupException && !stop.IsCancellationRequested &&
+                    (attempt.Interruption is not null || socket.ConnectionState != ConnectionState.Connected))
                 {
-                    throw new RelayRecoveryException(attempt.Interruption, ex);
+                    throw new RelayRecoveryException(attempt.Interruption ?? "Discord gateway disconnected during the voice attempt.", ex);
                 }
                 catch (Exception ex) when (ex is not RelayCleanupException &&
                     capture is { IsDevice: false, CaptureRootId: > 0 } &&

@@ -23,8 +23,15 @@ public partial class SpotifyPanel
             ReferenceEquals(blockedRecoveryApi, api) && blockedRecoveryGeneration == deviceGeneration)
             return;
         var stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
+        var current = api;
+        var original = preferredDevice;
+        long generation = deviceGeneration;
         deviceRecoveryStop = stop;
-        deviceRecoveryTask = RecoverMissingDeviceAsync(api, preferredDevice, deviceGeneration, stop);
+        // A caller can be on the WPF thread without a DispatcherSynchronizationContext
+        // (for example during initialization or a synchronously raised event).
+        // Start on the Dispatcher so delays and the serialized API gate resume there.
+        deviceRecoveryTask = Dispatcher.InvokeAsync(new Func<Task>(() =>
+            RecoverMissingDeviceAsync(current, original, generation, stop))).Task.Unwrap();
     }
 
     private async Task RecoverMissingDeviceAsync(SpotifyApi current, SpotifyDevice original,
@@ -106,6 +113,13 @@ public partial class SpotifyPanel
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            blockedRecoveryApi = current;
+            blockedRecoveryGeneration = generation;
+            DiagnosticLog.Write("Spotify recovery", "Unexpected discovery failure: " + ex.GetType().Name + ".");
+            if (!closing) StatusText.Text = "Spotify device recovery failed. Use Refresh after checking settings.";
+        }
         finally
         {
             if (ReferenceEquals(deviceRecoveryStop, stop)) deviceRecoveryStop = null;

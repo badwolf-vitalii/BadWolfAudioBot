@@ -192,7 +192,8 @@ internal sealed class AudioRelay
                         try { output.WriteAsync(frame, 0, frame.Length, ct).GetAwaiter().GetResult(); }
                         catch (Exception ex) when (!ct.IsCancellationRequested &&
                             (activeVoice.ConnectionState != ConnectionState.Connected ||
-                             ex is System.IO.IOException or System.Net.Sockets.SocketException or System.Net.WebSockets.WebSocketException or TimeoutException))
+                             ex is System.IO.IOException or System.Net.Sockets.SocketException or System.Net.WebSockets.WebSocketException or
+                                 TimeoutException or ObjectDisposedException or OperationCanceledException))
                         { throw new RelayRecoveryException("Discord audio send failed: " + ex.GetType().Name + ".", ex); }
                         maxSendMs = Math.Max(maxSendMs, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                         if (++framesSent % 10 == 0) Publish();

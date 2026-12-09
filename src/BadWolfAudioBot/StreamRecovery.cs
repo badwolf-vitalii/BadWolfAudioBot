@@ -75,7 +75,7 @@ internal static class StreamRecovery
             catch (RelayRecoveryException ex) { reason = attempt.Interruption ?? ex.Message; }
             catch (OperationCanceledException) when (attempt.Token.IsCancellationRequested)
             {
-                reason = attempt.Interruption ?? "Voice startup timed out.";
+                reason = attempt.Interruption ?? (attempt.WasLive ? "Audio relay operation cancelled unexpectedly." : "Voice startup timed out.");
             }
             if (desired.IsCancellationRequested) return;
             failures = attempt.WasStable ? 1 : Math.Min(failures + 1, 1000000);
