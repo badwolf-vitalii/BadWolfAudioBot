@@ -4,7 +4,7 @@ using BadWolfAudioBot.Spotify;
 
 namespace BadWolfAudioBot;
 
-internal enum ChatPlaybackAction { Play, Stop, Pause, Resume, Next, Previous, Volume, VolumeUp, VolumeDown, Like, Unlike, NowPlaying, Playlist, Shuffle, Repeat }
+internal enum ChatPlaybackAction { Play, Pause, Resume, Next, Previous, Volume, VolumeUp, VolumeDown, Like, Unlike, NowPlaying, Playlist, Shuffle, Repeat }
 
 internal sealed record ChatPlaybackRequest(ChatPlaybackAction Action, string? Song = null, int? Level = null,
     ulong? PlaylistUserId = null, string? PlaylistName = null, string? Mode = null,
@@ -41,7 +41,6 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         ("nowplaying", "Show the current Spotify track, progress, shuffle and repeat", ChatPlaybackAction.NowPlaying),
         ("shuffle", "Toggle shuffle or select on/off/status", ChatPlaybackAction.Shuffle),
         ("repeat", "Cycle repeat or select off/context/track/status", ChatPlaybackAction.Repeat),
-        ("stop", "Stop playback (pause without disconnecting the bot)", ChatPlaybackAction.Stop),
         ("pause", "Pause the current track", ChatPlaybackAction.Pause),
         ("resume", "Resume the current track", ChatPlaybackAction.Resume),
         ("next", "Skip to the next track", ChatPlaybackAction.Next),
@@ -204,8 +203,19 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         }
     }
 
+    internal static bool IsRetiredCommand(string name, ApplicationCommandType type) =>
+        type == ApplicationCommandType.Slash && name == "stop";
+
     private static async Task RegisterCoreAsync(SocketGuild guild, CancellationToken ct)
     {
+        // Upserts do not remove obsolete commands. Remove only the retired
+        // guild slash command, leaving unrelated application commands intact.
+        var existing = await guild.GetApplicationCommandsAsync(options: new RequestOptions { CancelToken = ct });
+        foreach (var command in existing.Where(command => IsRetiredCommand(command.Name, command.Type)))
+        {
+            ct.ThrowIfCancellationRequested();
+            await command.DeleteAsync(new RequestOptions { CancelToken = ct });
+        }
         foreach (var builder in BuildCommands())
         {
             ct.ThrowIfCancellationRequested();

@@ -361,8 +361,13 @@ internal static class Program
     private static void CheckDiscordCommands()
     {
         var builders = DiscordPlaybackCommands.BuildCommands();
-        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "playlist", "like", "unlike", "nowplaying", "shuffle", "repeat", "stop", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
-            "all fifteen Discord slash commands");
+        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "playlist", "like", "unlike", "nowplaying", "shuffle", "repeat", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
+            "all fourteen Discord slash commands");
+        Check(!DiscordPlaybackCommands.TryParse("stop", null, out _) &&
+            DiscordPlaybackCommands.IsRetiredCommand("stop", Discord.ApplicationCommandType.Slash) &&
+            !DiscordPlaybackCommands.IsRetiredCommand("stop", Discord.ApplicationCommandType.User) &&
+            !DiscordPlaybackCommands.IsRetiredCommand("pause", Discord.ApplicationCommandType.Slash),
+            "retire only the obsolete stop slash command");
         Check(builders[0].Options.Count == 1 && builders[0].Options[0].Name == "song" &&
             builders[0].Options[0].IsRequired == true && builders[0].Options[0].MaxLength == 500,
             "required song argument");
@@ -469,8 +474,7 @@ internal static class Program
         var actions = new[]
         {
             ("prev", ChatPlaybackAction.Previous), ("next", ChatPlaybackAction.Next),
-            ("play", ChatPlaybackAction.Resume), ("pause", ChatPlaybackAction.Pause),
-            ("stop", ChatPlaybackAction.Stop)
+            ("play", ChatPlaybackAction.Resume), ("pause", ChatPlaybackAction.Pause)
         };
         foreach (var (id, action) in actions)
         {
@@ -491,6 +495,8 @@ internal static class Program
         }
 
         string revision = registry.Create(30, 10, offer);
+        Check(!registry.TryTake(TransportControlRegistry.ButtonId(revision, "stop"), 30, 10, out _, out _),
+            "retired stop button cannot execute");
         int executed = 0;
         Parallel.For(0, 10, worker =>
         {
@@ -509,7 +515,7 @@ internal static class Program
             "idle transport controls expire");
         refreshed = registry.Create(30, 10, offer);
         registry.Clear();
-        Check(!registry.TryTake(TransportControlRegistry.ButtonId(refreshed, "stop"), 30, 10, out _, out _),
+        Check(!registry.TryTake(TransportControlRegistry.ButtonId(refreshed, "pause"), 30, 10, out _, out _),
             "disconnect clears transport controls");
     }
 
@@ -685,7 +691,7 @@ internal static class Program
                 "play response includes live transport controls");
             foreach (var (action, endpoint) in new[]
             {
-                (ChatPlaybackAction.Stop, "pause"), (ChatPlaybackAction.Pause, "pause"),
+                (ChatPlaybackAction.Pause, "pause"),
                 (ChatPlaybackAction.Resume, "play"), (ChatPlaybackAction.Next, "next"),
                 (ChatPlaybackAction.Previous, "previous")
             })
@@ -694,7 +700,7 @@ internal static class Program
                 Check(handler.LastWrite == endpoint && !result.Contains("failed"),
                     "remote " + action + " uses the existing playback API");
                 Check(lastReply?.Transport?.IsCurrent() == true && lastReply.Offer is null,
-                    "transport reply includes the five reusable controls: " + action);
+                    "transport reply includes the four reusable controls: " + action);
             }
             using (var transportSession = new CancellationTokenSource())
             {
@@ -715,7 +721,7 @@ internal static class Program
                 Check(Execute(nextButton!.Action, token: transportSession.Token, transportControl: nextButton.Transport)
                     .Contains("Next track requested") && handler.LastWrite == "next" && handler.Writes == beforeTransport + 2,
                     "Next button remains usable after Play");
-                Check(Execute(ChatPlaybackAction.Stop, allowed: () => false, token: transportSession.Token,
+                Check(Execute(ChatPlaybackAction.Pause, allowed: () => false, token: transportSession.Token,
                     transportControl: transportOffer).Contains("not available") && handler.Writes == beforeTransport + 2 &&
                     lastReply!.Transport is null, "transport button rechecks voice access and removes denied controls");
                 transportSession.Cancel();

@@ -18,8 +18,7 @@ internal sealed class TransportControlRegistry
         ("Prev", "prev", ChatPlaybackAction.Previous, ButtonStyle.Secondary, "⏮️"),
         ("Next", "next", ChatPlaybackAction.Next, ButtonStyle.Secondary, "⏭️"),
         ("Play", "play", ChatPlaybackAction.Resume, ButtonStyle.Success, "▶️"),
-        ("Pause", "pause", ChatPlaybackAction.Pause, ButtonStyle.Secondary, "⏸️"),
-        ("Stop", "stop", ChatPlaybackAction.Stop, ButtonStyle.Danger, "⏹️")
+        ("Pause", "pause", ChatPlaybackAction.Pause, ButtonStyle.Secondary, "⏸️")
     ];
 
     private sealed record Entry(ulong UserId, ulong GuildId, DateTimeOffset ExpiresAt,

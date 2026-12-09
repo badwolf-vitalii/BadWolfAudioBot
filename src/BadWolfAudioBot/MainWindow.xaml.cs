@@ -396,7 +396,7 @@ public partial class MainWindow : Window
         {
             await commands.EnsureRegisteredAsync(guild);
             if (IsCurrent())
-                DiscordCommandsStatus.Text = "Commands ready: /play, /playlist, /like, /unlike, /nowplaying, /shuffle, /repeat, /stop, /pause, /resume, /next, /prev, /volume, /volumeup, /volumedown. Enable above and join the bot's live voice channel. Right-click the bot > Apps for playback modes.";
+                DiscordCommandsStatus.Text = "Commands ready: /play, /playlist, /like, /unlike, /nowplaying, /shuffle, /repeat, /pause, /resume, /next, /prev, /volume, /volumeup, /volumedown. Enable above and join the bot's live voice channel. Right-click the bot > Apps for playback modes.";
         }
         catch (Exception ex)
         {

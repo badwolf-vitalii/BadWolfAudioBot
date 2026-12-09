@@ -111,7 +111,6 @@ Enable **Allow playback, playlist and volume commands from Discord** in the Audi
 | `/shuffle state:on/off/status` | Set shuffle explicitly or read its current state |
 | `/repeat` | Cycle repeat: off → playlist/album → track → off |
 | `/repeat mode:off/context/track/status` | Select repeat mode explicitly or read its current state |
-| `/stop` | Stop playback by pausing; keep the voice connection |
 | `/pause` | Pause playback |
 | `/resume` | Resume playback |
 | `/next` | Next track |
@@ -127,7 +126,7 @@ During a live relay, the bot automatically uses `Artist — Track` as its server
 
 ### Playback message controls
 
-Successful `/prev`, `/next`, `/play`, `/resume`, `/pause` and `/stop` responses (including the matching context-menu actions) contain five buttons in one row: **Prev**, **Next**, **Play**, **Pause** and **Stop**. Play resumes the current Spotify context rather than searching for a new track; Stop pauses playback without disconnecting the bot. Each click updates the same private Discord message and renews its buttons. A message revision can be used once to avoid duplicate skips, and the next revision is valid for 30 minutes. Only its requester can use it, in the active voice channel and original streaming/Spotify/device session. If the controls expire, the session changes or access is revoked, invoke a playback command again. Existing playlist-choice buttons and Spotify previews are unchanged.
+Successful `/prev`, `/next`, `/play`, `/resume` and `/pause` responses (including the matching context-menu actions) contain four buttons in one row: **Prev**, **Next**, **Play** and **Pause**. Play resumes the current Spotify context rather than searching for a new track; Pause pauses playback without disconnecting the bot. The redundant `/stop` command is removed from the selected guild during command registration. Each click updates the same private Discord message and renews its buttons. A message revision can be used once to avoid duplicate skips, and the next revision is valid for 30 minutes. Only its requester can use it, in the active voice channel and original streaming/Spotify/device session. If the controls expire, the session changes or access is revoked, invoke a playback command again. Existing playlist-choice buttons and Spotify previews are unchanged.
 
 ### Discord context menu
 

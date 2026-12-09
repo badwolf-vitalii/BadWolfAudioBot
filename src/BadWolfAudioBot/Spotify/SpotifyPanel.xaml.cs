@@ -839,7 +839,7 @@ public partial class SpotifyPanel : UserControl
                 {
                     var command = request.Action switch
                     {
-                        ChatPlaybackAction.Stop or ChatPlaybackAction.Pause => PlaybackCommand.Pause,
+                        ChatPlaybackAction.Pause => PlaybackCommand.Pause,
                         ChatPlaybackAction.Resume => PlaybackCommand.Resume,
                         ChatPlaybackAction.Next => PlaybackCommand.Next,
                         ChatPlaybackAction.Previous => PlaybackCommand.Previous,
@@ -850,7 +850,6 @@ public partial class SpotifyPanel : UserControl
                         controls = CreateTransportOffer(voiceSessionToken);
                     result = request.Action switch
                     {
-                        ChatPlaybackAction.Stop => "Playback stopped (paused). The bot remains connected.",
                         ChatPlaybackAction.Pause => "Playback paused.",
                         ChatPlaybackAction.Resume => "Playback resumed.",
                         ChatPlaybackAction.Next => "Next track requested.",
