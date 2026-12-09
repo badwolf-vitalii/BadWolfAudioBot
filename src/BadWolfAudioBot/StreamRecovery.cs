@@ -70,6 +70,7 @@ internal static class StreamRecovery
                 reason = attempt.Interruption ?? (attempt.StartupExpired
                     ? "Voice startup timed out." : "Audio relay ended unexpectedly.");
             }
+            catch (RelayCleanupException) { throw; }
             catch (Exception) when (desired.IsCancellationRequested) { return; }
             catch (RelayRecoveryException ex) { reason = attempt.Interruption ?? ex.Message; }
             catch (OperationCanceledException) when (attempt.Token.IsCancellationRequested)

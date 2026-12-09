@@ -24,7 +24,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<ulong, DiscordNowPlaying> nowPlayingSessions = new();
     private CancellationTokenSource? streamStop;
     private RelayAttempt? streamAttempt;
-    private bool recovering;
+    private bool recovering, relayCleanupFailed;
     private AudioRelay? relay;
     private StreamDiagnostics? lastDiagnostics;
     private readonly CancellationTokenSource shutdown = new();
@@ -250,7 +250,7 @@ public partial class MainWindow : Window
         DeviceMode.IsEnabled = SourceBox.IsEnabled = RefreshSourcesButton.IsEnabled = idle;
         StreamQualityBox.IsEnabled = idle;
         WindowMode.IsEnabled = TestWindowAudioButton.IsEnabled = idle && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348);
-        StartButton.IsEnabled = idle && connected && client!.ConnectionState == ConnectionState.Connected;
+        StartButton.IsEnabled = idle && connected && !relayCleanupFailed && client!.ConnectionState == ConnectionState.Connected;
         StopButton.IsEnabled = streamStop is { IsCancellationRequested: false } && !closing;
         UpdateConnectionBadge();
         UpdateMonitorControls();
@@ -279,6 +279,7 @@ public partial class MainWindow : Window
                 UpdateControls();
                 await previous;
                 await DisconnectAsync();
+                relayCleanupFailed = false;
                 StatusText.Text = "Bot disconnected.";
                 return;
             }
@@ -651,7 +652,7 @@ public partial class MainWindow : Window
 
     private async void Start_Click(object sender, RoutedEventArgs e)
     {
-        if (busy || streamStop is not null || closing || client?.ConnectionState != ConnectionState.Connected) return;
+        if (busy || streamStop is not null || closing || relayCleanupFailed || client?.ConnectionState != ConnectionState.Connected) return;
         if (SourceBox.SelectedItem is not AudioSource source || ChannelBox.SelectedItem is not SocketVoiceChannel channel)
         {
             StatusText.Text = "Select an audio source and a voice channel first.";
@@ -773,6 +774,7 @@ public partial class MainWindow : Window
             {
                 Volatile.Write(ref streamAttempt, attempt);
                 AudioRelay? activeRelay = null;
+                AudioSource? capture = null;
                 Task metadata = Task.CompletedTask;
                 try
                 {
@@ -791,7 +793,7 @@ public partial class MainWindow : Window
                     if (!permissions.Connect || !permissions.Speak)
                         throw new InvalidOperationException("Discord Connect or Speak permission is missing for the selected channel.");
 
-                    var capture = ResolveRecoverySource(source);
+                    capture = ResolveRecoverySource(source);
                     activeRelay = relay = new AudioRelay
                     {
                         Volume = VolumeSlider.Value / 100,
@@ -829,6 +831,13 @@ public partial class MainWindow : Window
                 {
                     throw new RelayRecoveryException(attempt.Interruption, ex);
                 }
+                catch (Exception ex) when (ex is not RelayCleanupException &&
+                    capture is { IsDevice: false, CaptureRootId: > 0 } &&
+                    source.ProcessId == Environment.ProcessId && source.IsSameWindow() && !capture.IsSameWindow() &&
+                    !stop.IsCancellationRequested)
+                {
+                    throw new RelayRecoveryException("Embedded browser audio process was replaced.", ex);
+                }
                 finally
                 {
                     streaming = false;
@@ -862,8 +871,11 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            if (ex is RelayCleanupException) relayCleanupFailed = true;
             DiagnosticLog.Write("Streaming", ex.ToString(), TokenBox.Password);
-            StatusText.Text = $"Streaming failed: {ex.Message.Replace(TokenBox.Password.Length == 0 ? "\0" : TokenBox.Password, "[redacted]")}\nLog: {DiagnosticLog.FilePath}";
+            string message = TokenBox.Password.Length == 0 ? ex.Message :
+                ex.Message.Replace(TokenBox.Password, "[redacted]", StringComparison.Ordinal);
+            StatusText.Text = $"Streaming failed: {message}\nLog: {DiagnosticLog.FilePath}";
         }
         finally
         {

@@ -199,7 +199,7 @@ internal sealed class AudioRelay
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            DiagnosticLog.Write("Voice", ex.GetType().Name + ": " + ex.Message);
+            DiagnosticLog.Write("Voice", "Relay fault: " + ex.GetType().Name);
             Interlocked.CompareExchange(ref failure, ex, null);
         }
         finally
@@ -242,7 +242,7 @@ internal sealed class AudioRelay
                 }
                 catch (Exception ex)
                 {
-                    DiagnosticLog.Write("Voice cleanup", ex.ToString());
+                    DiagnosticLog.Write("Voice cleanup", "Voice teardown failed: " + ex.GetType().Name);
                     // If cleanup cannot be proven complete, fail closed. No
                     // new sender or voice join can overlap this stale client.
                     failure = new RelayCleanupException("Voice cleanup failed. Disconnect the bot before starting again.", ex);
