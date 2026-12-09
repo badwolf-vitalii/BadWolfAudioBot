@@ -34,7 +34,7 @@ internal sealed class DiscordPlaybackCommands : IDisposable
 {
     private static readonly (string Name, string Description, ChatPlaybackAction Action)[] Definitions =
     [
-        ("play", "Play a Spotify track link or search for the first matching track", ChatPlaybackAction.Play),
+        ("play", "Resume playback or play a Spotify track by name or link", ChatPlaybackAction.Play),
         ("playlist", "Play your playlist, a Discord member’s playlist or a Spotify playlist by name or link", ChatPlaybackAction.Playlist),
         ("like", "Add the current track to your personal playlist on the controller account", ChatPlaybackAction.Like),
         ("unlike", "Remove the current track from your personal playlist", ChatPlaybackAction.Unlike),
@@ -42,7 +42,6 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         ("shuffle", "Toggle shuffle or select on/off/status", ChatPlaybackAction.Shuffle),
         ("repeat", "Cycle repeat or select off/context/track/status", ChatPlaybackAction.Repeat),
         ("pause", "Pause the current track", ChatPlaybackAction.Pause),
-        ("resume", "Resume the current track", ChatPlaybackAction.Resume),
         ("next", "Skip to the next track", ChatPlaybackAction.Next),
         ("prev", "Go to the previous track", ChatPlaybackAction.Previous),
         ("volume", "Show or set Discord streaming volume", ChatPlaybackAction.Volume),
@@ -83,8 +82,8 @@ internal sealed class DiscordPlaybackCommands : IDisposable
     {
         var builder = new SlashCommandBuilder().WithName(definition.Name).WithDescription(definition.Description);
         if (definition.Action == ChatPlaybackAction.Play)
-            builder.AddOption("song", ApplicationCommandOptionType.String, "Song title, artist, Spotify track link or track URI",
-                isRequired: true, minLength: 1, maxLength: 500);
+            builder.AddOption("song", ApplicationCommandOptionType.String, "Song title, artist or Spotify track link/URI; omit to resume",
+                isRequired: false, minLength: 1, maxLength: 500);
         if (definition.Action == ChatPlaybackAction.Playlist)
         {
             builder.AddOption("user", ApplicationCommandOptionType.User, "Discord member whose playlist to play; omit for your own", isRequired: false);
@@ -125,9 +124,16 @@ internal sealed class DiscordPlaybackCommands : IDisposable
             if (definition.Name != name) continue;
             if (definition.Action == ChatPlaybackAction.Play)
             {
-                string query = song?.Trim() ?? "";
-                if (query.Length is 0 or > 500) return false;
-                request = new(definition.Action, query);
+                // An omitted option resumes the existing playback context.
+                // Keep explicit track requests and their history separate.
+                if (song is null)
+                    request = new(ChatPlaybackAction.Resume);
+                else
+                {
+                    string query = song.Trim();
+                    if (query.Length is 0 or > 500) return false;
+                    request = new(ChatPlaybackAction.Play, query);
+                }
             }
             else if (definition.Action == ChatPlaybackAction.Playlist)
             {
@@ -204,12 +210,12 @@ internal sealed class DiscordPlaybackCommands : IDisposable
     }
 
     internal static bool IsRetiredCommand(string name, ApplicationCommandType type) =>
-        type == ApplicationCommandType.Slash && name == "stop";
+        type == ApplicationCommandType.Slash && name is ("stop" or "resume");
 
     private static async Task RegisterCoreAsync(SocketGuild guild, CancellationToken ct)
     {
         // Upserts do not remove obsolete commands. Remove only the retired
-        // guild slash command, leaving unrelated application commands intact.
+        // guild slash commands, leaving unrelated application commands intact.
         var existing = await guild.GetApplicationCommandsAsync(options: new RequestOptions { CancelToken = ct });
         foreach (var command in existing.Where(command => IsRetiredCommand(command.Name, command.Type)))
         {
@@ -395,7 +401,8 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         try
         {
             await interaction.DeferAsync(ephemeral: true);
-            string? song = interaction.Data.Options.FirstOrDefault(x => x.Name == "song")?.Value as string;
+            var songOption = interaction.Data.Options.FirstOrDefault(x => x.Name == "song");
+            string? song = songOption?.Value as string;
             object? rawLevel = interaction.Data.Options.FirstOrDefault(x => x.Name == "level")?.Value;
             long? level = rawLevel switch { long value => value, int value => value, _ => null };
             object? rawUser = interaction.Data.Options.FirstOrDefault(x => x.Name == "user")?.Value;
@@ -407,7 +414,8 @@ internal sealed class DiscordPlaybackCommands : IDisposable
             string? mode = rawMode as string;
             ChatPlaybackReply result;
             if (disposed) result = "The desktop controller is disconnecting.";
-            else if ((rawLevel is not null && level is null) || (rawUser is not null && playlistUserId is null) ||
+            else if ((songOption is not null && song is null) ||
+                (rawLevel is not null && level is null) || (rawUser is not null && playlistUserId is null) ||
                 (rawName is not null && playlistName is null) || (rawMode is not null && mode is null) ||
                 !TryParse(interaction.Data.Name, song, level, playlistUserId, playlistName, mode, out var request))
                 result = interaction.Data.Name == "playlist"

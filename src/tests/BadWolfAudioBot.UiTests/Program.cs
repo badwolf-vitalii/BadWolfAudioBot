@@ -379,16 +379,21 @@ internal static class Program
     private static void CheckDiscordCommands()
     {
         var builders = DiscordPlaybackCommands.BuildCommands();
-        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "playlist", "like", "unlike", "nowplaying", "shuffle", "repeat", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
-            "all fourteen Discord slash commands");
+        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "playlist", "like", "unlike", "nowplaying", "shuffle", "repeat", "pause", "next", "prev", "volume", "volumeup", "volumedown" }),
+            "all thirteen Discord slash commands");
         Check(!DiscordPlaybackCommands.TryParse("stop", null, out _) &&
+            !DiscordPlaybackCommands.TryParse("resume", null, out _) &&
             DiscordPlaybackCommands.IsRetiredCommand("stop", Discord.ApplicationCommandType.Slash) &&
+            DiscordPlaybackCommands.IsRetiredCommand("resume", Discord.ApplicationCommandType.Slash) &&
             !DiscordPlaybackCommands.IsRetiredCommand("stop", Discord.ApplicationCommandType.User) &&
+            !DiscordPlaybackCommands.IsRetiredCommand("resume", Discord.ApplicationCommandType.User) &&
+            !DiscordPlaybackCommands.IsRetiredCommand("Play / Resume", Discord.ApplicationCommandType.User) &&
+            !DiscordPlaybackCommands.IsRetiredCommand("play", Discord.ApplicationCommandType.Slash) &&
             !DiscordPlaybackCommands.IsRetiredCommand("pause", Discord.ApplicationCommandType.Slash),
-            "retire only the obsolete stop slash command");
+            "retire only obsolete stop and resume slash commands");
         Check(builders[0].Options.Count == 1 && builders[0].Options[0].Name == "song" &&
-            builders[0].Options[0].IsRequired == true && builders[0].Options[0].MaxLength == 500,
-            "required song argument");
+            builders[0].Options[0].IsRequired != true && builders[0].Options[0].MaxLength == 500,
+            "optional song argument");
         var playlistOptions = builders.Single(b => b.Name == "playlist").Options;
         Check(playlistOptions.Count == 2 && playlistOptions[0].Name == "user" &&
             playlistOptions[0].Type == Discord.ApplicationCommandOptionType.User &&
@@ -460,9 +465,15 @@ internal static class Program
         Check(DiscordPlaybackCommands.ResolveVolume(new(ChatPlaybackAction.VolumeUp), 95) == 100 &&
             DiscordPlaybackCommands.ResolveVolume(new(ChatPlaybackAction.VolumeDown), 5) == 0,
             "relative volume commands clamp to valid limits");
+        Check(DiscordPlaybackCommands.TryParse("play", null, out var resume) &&
+            resume == new ChatPlaybackRequest(ChatPlaybackAction.Resume), "play without song resumes existing playback");
+        Check(DiscordPlaybackCommands.TryParse("play", "https://open.spotify.com/track/0123456789ABCDEFGHIJKL", out var linked) &&
+            linked == new ChatPlaybackRequest(ChatPlaybackAction.Play, "https://open.spotify.com/track/0123456789ABCDEFGHIJKL"),
+            "play with a direct link remains a track request");
         Check(DiscordPlaybackCommands.TryParse("play", "  Artist - Track  ", out var play) &&
             play == new ChatPlaybackRequest(ChatPlaybackAction.Play, "Artist - Track"), "parse song request");
-        Check(!DiscordPlaybackCommands.TryParse("play", "   ", out _) &&
+        Check(!DiscordPlaybackCommands.TryParse("play", "", out _) &&
+            !DiscordPlaybackCommands.TryParse("play", "   ", out _) &&
             !DiscordPlaybackCommands.TryParse("play", new string('a', 501), out _) &&
             !DiscordPlaybackCommands.TryParse("unknown", null, out _), "reject invalid command input");
         Check(ChatPlaybackAccess.IsAllowed(true, true, 1, 1, 2, 2, 2, false), "same live channel permitted");
@@ -808,6 +819,20 @@ internal static class Program
                 Check(lastReply?.Transport?.IsCurrent() == true && lastReply.Offer is null,
                     "transport reply includes the six reusable controls: " + action);
             }
+            Check(DiscordPlaybackCommands.TryParse("play", null, out var resumeRequest) && resumeRequest is not null,
+                "parse no-argument play for live controller");
+            Check(Execute(ChatPlaybackAction.Pause).Contains("paused"), "pause before no-argument play");
+            int beforeResume = handler.Writes;
+            int searchesDuringResume = 0;
+            handler.OnSearch = () => searchesDuringResume++;
+            Check(Execute(resumeRequest!.Action, resumeRequest.Song).Contains("Playback resumed.") &&
+                handler.LastWrite == "play" && handler.LastBody == "" && handler.Writes == beforeResume + 1 &&
+                searchesDuringResume == 0 && lastReply?.Transport?.IsCurrent() == true,
+                "no-argument play resumes current context without searching or changing track, with transport controls");
+            Check(Execute(resumeRequest.Action, resumeRequest.Song, allowed: () => false).Contains("not available") &&
+                handler.Writes == beforeResume + 1 && searchesDuringResume == 0,
+                "no-argument play retains voice authorization checks");
+            handler.OnSearch = null;
             using (var transportSession = new CancellationTokenSource())
             {
                 Execute(ChatPlaybackAction.Next, token: transportSession.Token);
@@ -962,7 +987,7 @@ internal static class Program
                 using (var rows = command.ExecuteReader())
                     while (rows.Read()) counts.Add(rows.GetString(0), rows.GetInt64(1));
                 Check(counts.Count == 2 && counts["accepted"] == 2 && counts["failed"] == 1,
-                    "live controller logs accepted and failed authorized play requests; denied call excluded");
+                    "live controller logs track requests; denied calls and no-argument play resumes excluded");
                 command.CommandText = "SELECT status, COUNT(*) FROM play_requests WHERE request_kind = 'playlist' AND track_uri IS NULL GROUP BY status";
                 counts.Clear();
                 using (var rows = command.ExecuteReader())
