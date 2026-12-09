@@ -123,7 +123,7 @@ internal sealed class AudioFrameWaiter : IDisposable
 
     [DllImport("kernel32.dll", EntryPoint = "CreateWaitableTimerExW",
         CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-    private static extern SafeWaitHandle CreateWaitableTimer(nint attributes, string? name, uint flags, uint access);
+    private static extern SafeWaitHandle CreateWaitableTimerEx(nint attributes, string? name, uint flags, uint access);
 
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
