@@ -58,7 +58,7 @@ internal static class Program
                 Find<TextBlock>(window, "StreamDiagnosticsText").Text.Contains("statistics"),
                 "streaming profile and diagnostic panel load with saved preference");
 
-            Check(typeof(MainWindow).Assembly.GetName().Version?.ToString(3) == "0.6.1",
+            Check(typeof(MainWindow).Assembly.GetName().Version?.ToString(3) == "0.7.0",
                 "application assembly version");
             Check(window.Icon is BitmapSource { PixelWidth: >= 16, PixelHeight: >= 16 },
                 "custom WPF window icon loaded");
@@ -155,7 +155,7 @@ internal static class Program
             LayoutAt(1000);
             Check(ReferenceEquals(start.Parent, streamControls) && ReferenceEquals(stop.Parent, streamControls),
                 "streaming controls belong to the common header");
-            Check(header.ActualHeight <= 48 && version.Text == "v0.6.1", "single compact header row at normal width");
+            Check(header.ActualHeight <= 48 && version.Text == "v0.7.0", "single compact header row at normal width");
             CheckHeaderBounds();
             LayoutAt(580);
             Check(headerTabs.ActualWidth >= 192 && header.ActualHeight > 48 &&

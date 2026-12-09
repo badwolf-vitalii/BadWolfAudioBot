@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.7.0
+
+### Telegram and Spotify Liked Songs
+- Add optional Telegram integration in a dedicated tab. Share a direct Spotify track link in a private bot chat to save the exact track to the connected Spotify account's Liked Songs; report whether it was added or already saved.
+- Restrict library changes to explicitly authorized Telegram user IDs. Support user-ID discovery with /start, encrypted token persistence through Windows DPAPI, automatic startup when enabled, and cancellation on stop or exit.
+- Keep Telegram independent of Discord voice connectivity, active playback and Connect device selection. Retry transient Telegram polling failures and keep credentials out of diagnostics.
+- Add Discord `/playlist name:Liked Songs` to read the saved-track library, skip local or explicitly unplayable tracks, and request playback using the ordered distinct track URIs without creating a mirror playlist.
+
+### Album playback
+- Extend Discord `/playlist name:` to resolve albums as well as playlists, including direct Spotify album links and URIs, artist/title searches, and an explicit `album:` search prefix.
+- Keep exact account playlist matches ahead of catalog searches; offer typed playlist/album choices with artist or owner, release year when available, and existing one-use selection buttons.
+- Play the full native album context and preserve per-user playlist management and existing authorization checks.
+
+### Build and verification
+- Add a repository-level `global.json` selecting stable .NET 8 SDKs so an ancestor SDK configuration or a newer .NET installation does not select an incompatible SDK.
+- Extend automated coverage for Telegram authorization and polling, library membership and playback, album search and selection, encrypted settings, and the WPF interface.
+
+### Upgrade notes
+- Reauthorize Spotify once via **Forget account → Connect Spotify** if the existing authorization lacks `user-library-read` and `user-library-modify`. Existing Discord playlist permissions are retained.
+- Reconnect the Discord bot to refresh the guild command descriptions. Existing `/like` and `/unlike` still manage personal Discord playlists, not Liked Songs.
+- Configure Telegram in the new tab if desired. It is disabled by default; no Telegram credentials are required for ordinary Discord playback.
+- Ensure a stable .NET 8 SDK is installed and supported by your Visual Studio version. The project still targets .NET 8; no new database schema migration is required.
+- Liked Songs playback uses an ordered track list rather than a native playlist context; Spotify may impose request size or queue limits.
+
 ## 0.6.1
 
 - Make the Discord `/play` song argument optional. Without a song, resume the current Spotify playback context; with a title, artist, track link or URI, retain the existing search or exact-track playback behavior.

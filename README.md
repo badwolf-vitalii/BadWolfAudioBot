@@ -2,7 +2,7 @@
 
 # BadWolfAudioBot
 
-**Version 0.6.1** · Windows x64 · .NET 8 / Visual Studio 2022
+**Version 0.7.0** · Windows x64 · .NET 8 / Visual Studio 2022
 
 A Windows desktop application and Discord bot that streams real-time audio from selected playback devices or applications to Discord voice channels.
 
@@ -13,7 +13,8 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 - Modern WPF interface with light and dark themes, a compact header, a custom Windows application icon, a connection/streaming indicator, and always-visible start/stop controls. Theme, streaming and local-monitor volumes (including mute), selected Discord server/channel, selected capture mode and endpoint IDs, and the optional Discord command permission are remembered between normal application restarts.
 - Bot token is remembered after a successful connection using Windows DPAPI (current-user scope), not plaintext. Use **Forget token** while disconnected to remove the locally saved credential.
 - 48 kHz stereo PCM and Opus transmission, with a bounded 2-second capture FIFO, selectable prebuffering, clock-drift compensation, short fades on recovery and a dedicated paced sender.
-- Optional Discord slash commands for Spotify playback, direct track links, personal and public playlists, shuffle, repeat, current-track progress and relay volume; live track nickname and Listening activity during streaming.
+- Optional Discord slash commands for Spotify playback, direct track links, personal and public playlists, albums, Liked Songs, shuffle, repeat, current-track progress and relay volume; live track nickname and Listening activity during streaming.
+- Optional Telegram bot to save shared Spotify track links to the authorized account's native Liked Songs, with duplicate detection, an explicit user allowlist and an encrypted, persistent bot token.
 - Interactive playlist and album selection with Spotify previews, reusable playback buttons in private Discord replies, and transport/mode actions in the bot's Apps context menu.
 - Local SQLite history of authorized Discord play requests and persistent per-user Spotify playlist bindings.
 - Independent Discord streaming and local-monitor volume with optional monitoring of a dedicated output-device source. No microphone, recording or FFmpeg; a separately installed virtual audio cable is optional for isolated endpoint routing. Spotify personal playback controls do not start audio capture. Only share audio you have permission to transmit.
@@ -22,7 +23,7 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 
 - Windows 11 x64 recommended; device mode can work on Windows 10, while process loopback requires Windows build 20348 or later.
 - Microsoft Edge WebView2 Evergreen Runtime for the embedded personal Web Player.
-- .NET 8 SDK / Visual Studio 2022 (17.8 or later, using an SDK supported by the installed Visual Studio version) with .NET desktop development.
+- .NET 8 SDK / Visual Studio 2022 (17.8 or later, using an SDK supported by the installed Visual Studio version) with .NET desktop development. The repository-level `global.json` selects the latest installed stable .NET 8.0 SDK feature band; newer .NET major versions installed on the same machine do not override it.
 - Discord.Net `3.20.2-nightly.20261111.899` (official development build from November 11, 2026) and NAudio.Wasapi 2.2.1. The stable 3.20.2 release predates the [DAVE MLS user-ID validation fix (upstream PR #3288)](https://github.com/discord-net/Discord.Net/pull/3288). This pinned nightly contains that fix; `src/NuGet.Config` automatically restores Discord.Net packages from its official BaGet feed and other packages from NuGet.org. No manual feed configuration is required. Replace the nightly with a stable release that includes the fix when available. Application capture uses the Windows ActivateAudioInterfaceAsync API directly.
 - Windows x64 voice libraries are provisioned automatically: [OpusSharp.Natives 1.6.1.4](https://www.nuget.org/packages/OpusSharp.Natives/1.6.1.4), [libsodium 1.0.22](https://www.nuget.org/packages/libsodium/1.0.22) and [Discord libdave 1.2.2](https://github.com/discord/libdave/releases/tag/v1.2.2/cpp). **Native ABI compatibility:** Discord.Net.Dave still expects the 1.2.x signatures of `daveSessionProcessProposals` and `daveSessionProcessWelcome`. [libdave 1.3.0 changed these signatures](https://github.com/discord/libdave/commit/6bc06a0a32badf6fe2114da081fc552621c24b34); do not upgrade the native DLL until the managed bindings support the new ABI. The application rejects the incompatible ABI before connecting to voice. The build downloads the pinned libdave archive into `obj/` and verifies its SHA-256 digest. The DLLs are copied to the build and publish directories; no manual copying is needed. Internet access is required for the initial restore/build. If Windows cannot load a native dependency, install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vc14/vc_redist.x64.exe) and rebuild.
 
@@ -42,6 +43,8 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 6. Press Stop streaming before switching sources. Closing the app stops capture and attempts to disconnect.
 
 ## Troubleshooting
+
+If Visual Studio reports `MSB4236` (`Microsoft.NET.Sdk` could not be found), verify the installed .NET SDKs with `dotnet --list-sdks`, then run `dotnet --version` from the repository root or `src`. The repository's `global.json` selects .NET 8 SDKs (minimum 8.0.100, `latestFeature` roll-forward within .NET 8.0, no prerelease SDKs), overriding a conflicting ancestor `global.json` such as one in the Windows user profile. Install a supported .NET 8 SDK and update Visual Studio 2022 if the selected feature band requires a newer IDE. Restart Visual Studio after changing SDK configuration. The file selects a build SDK; it does not install one or change other repositories.
 
 If output-device capture works but window capture is silent, stop streaming and pause all other audio in BadWolfAudioBot. In **Audio relay**, choose **Test window audio**, then click the native **Play test tone** button at the bottom of the dialog once the page is ready. If browser playback needs a browser click, use **Play in browser** inside the local test page. The dialog checks navigation success and reports errors rather than claiming that an empty page is ready. The isolated local WebView2 serves its test document from memory, blocks external requests, generates a 440 Hz tone, and compares WASAPI process-loopback capture of the WPF owner PID and the isolated browser PID concurrently. It does not navigate to any media service, change the normal browser profile, record audio or transmit it to Discord. The dialog displays PCM byte count and peak level for both process roots, then compares the isolated test browser's captured signal at Windows audio-session volumes of 100%, 25%, 0% and a repeated 100% reference. The probe temporarily adjusts only sessions belonging to the isolated test browser profile, restores their original volume and mute state (including on cancellation), and never changes the endpoint's master volume. Results are written to `voice.log`. This is a local synthetic-tone diagnostic, not a local-volume control for the normal player. For the ordinary window list, the application's own main window uses its embedded browser's audio process group once the browser is loaded. Other sources and the Windows protected-media policy are unchanged. A successful test demonstrates capture of unprotected WebView2 audio only; it does not establish that all browser media can be captured.
 
@@ -81,7 +84,7 @@ On Windows x64, run the WPF theme, tab-state, saved preferences, responsive layo
     dotnet run --project src/tests/BadWolfAudioBot.UiTests -c Release
     dotnet run --project src/tests/BadWolfAudioBot.UiTests -c Release -- --startup-spotify
 
-Run the Spotify API, authorization, personal/public playlist, shuffle/repeat, Liked Songs, Telegram polling/message authorization, HTTP 403 diagnostics and SQLite history/migration tests (mock HTTP responses and temporary local databases):
+Run the Spotify API, authorization, personal/public playlist and album resolution, shuffle/repeat, Liked Songs, Telegram polling/message authorization, HTTP 403 diagnostics and SQLite history/migration tests (mock HTTP responses and temporary local databases):
 
     dotnet run --project src/tests/BadWolfAudioBot.SpotifyTests -c Release
 
