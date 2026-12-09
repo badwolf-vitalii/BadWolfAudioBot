@@ -42,20 +42,43 @@
                             <DockPanel LastChildFill="True">
                                 <Button x:Name="ThemeToggle" DockPanel.Dock="Right" Style="{StaticResource ThemeToggleButtonStyle}"
                                         Content="&#x263E; Dark" Click="ToggleTheme_Click" Margin="8,0,0,0"
-                                        VerticalAlignment="Center" ToolTip="Switch light/dark appearance"
+                                        VerticalAlignment="Top" ToolTip="Switch light/dark appearance"
                                         AutomationProperties.Name="Switch light/dark appearance"/>
-                                <StackPanel x:Name="AppIdentity" DockPanel.Dock="Left" Orientation="Horizontal"
-                                            VerticalAlignment="Center" Margin="0,0,16,0">
-                                    <TextBlock Text="BadWolfAudioBot" FontSize="16" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"
-                                               ToolTip="Windows audio relay and Spotify playback controls"/>
-                                    <Border Background="{DynamicResource VersionBrush}" CornerRadius="4" Padding="6,2"
-                                            Margin="7,0,0,0" VerticalAlignment="Center">
-                                        <TextBlock x:Name="VersionText" FontSize="11" Foreground="White" FontWeight="SemiBold"/>
-                                    </Border>
-                                </StackPanel>
-                                <TabPanel x:Name="HeaderTabs" IsItemsHost="True" KeyboardNavigation.TabIndex="0"
-                                          Background="Transparent" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                                <WrapPanel Orientation="Horizontal">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <StackPanel x:Name="AppIdentity" Orientation="Horizontal"
+                                                    VerticalAlignment="Center" Margin="0,0,16,0">
+                                            <TextBlock Text="BadWolfAudioBot" FontSize="16" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"
+                                                       ToolTip="Windows audio relay and Spotify playback controls"/>
+                                            <Border Background="{DynamicResource VersionBrush}" CornerRadius="4" Padding="6,2"
+                                                    Margin="7,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock x:Name="VersionText" FontSize="11" Foreground="White" FontWeight="SemiBold"/>
+                                            </Border>
+                                        </StackPanel>
+                                        <TabPanel x:Name="HeaderTabs" IsItemsHost="True" KeyboardNavigation.TabIndex="0"
+                                                  Background="Transparent" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <StackPanel x:Name="StreamControls" Orientation="Horizontal" VerticalAlignment="Center"
+                                                Margin="8,2,0,2">
+                                        <Button x:Name="StartButton" Style="{StaticResource PrimaryButtonStyle}" MinHeight="30"
+                                                Margin="0,0,6,0" Padding="9,4" Click="Start_Click" IsEnabled="False"
+                                                AutomationProperties.Name="Start streaming">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path Data="M 0,0 L 10,6 L 0,12 Z" Fill="White" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="Start streaming" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="StopButton" Style="{StaticResource DangerButtonStyle}" MinHeight="30"
+                                                Margin="0" Padding="9,4" Click="Stop_Click" IsEnabled="False"
+                                                AutomationProperties.Name="Stop streaming">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Border Background="{DynamicResource DangerBrush}" Width="10" Height="10" CornerRadius="1" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="Stop streaming" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                </WrapPanel>
                             </DockPanel>
                         </Border>
                         <Border Grid.Row="1" Background="{TemplateBinding Background}">
@@ -222,25 +245,6 @@
         <Border Grid.Row="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}"
                 BorderThickness="0,1,0,0" Padding="12,10">
             <StackPanel>
-                <Grid Margin="0,0,0,8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="8"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <Button x:Name="StartButton" Style="{StaticResource PrimaryButtonStyle}" MinHeight="38" Margin="0" Click="Start_Click">
-                        <StackPanel Orientation="Horizontal">
-                            <Path Data="M 0,0 L 10,6 L 0,12 Z" Fill="White" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                            <TextBlock Text="Start streaming" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
-                    <Button x:Name="StopButton" Grid.Column="2" Style="{StaticResource DangerButtonStyle}" MinHeight="38" Margin="0" Click="Stop_Click">
-                        <StackPanel Orientation="Horizontal">
-                            <Border Background="{DynamicResource DangerBrush}" Width="10" Height="10" CornerRadius="1" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                            <TextBlock Text="Stop streaming" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
-                </Grid>
                 <Border Background="{DynamicResource SubtleBrush}" CornerRadius="6" Padding="10,8">
                     <TextBlock x:Name="StatusText" Text="Not connected" TextWrapping="Wrap" FontSize="12"
                                MaxHeight="64" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>

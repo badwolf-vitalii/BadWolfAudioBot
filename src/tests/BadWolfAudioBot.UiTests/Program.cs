@@ -120,17 +120,45 @@ internal static class Program
             var identity = Find<FrameworkElement>(window, "AppIdentity");
             var header = Find<FrameworkElement>(window, "CompactHeader");
             var version = Find<TextBlock>(window, "VersionText");
-            Check(ReferenceEquals(identity.Parent, headerTabs.Parent) &&
-                ReferenceEquals(toggle.Parent, headerTabs.Parent), "identity, tabs and theme switch share one header row");
-            Check(header.ActualHeight <= 48 && version.Text == "v0.3.0", "compact header and updated version visible");
+            var start = Find<Button>(window, "StartButton");
+            var stop = Find<Button>(window, "StopButton");
+            var streamControls = Find<FrameworkElement>(window, "StreamControls");
             var root = (FrameworkElement)window.Content;
-            root.Measure(new Size(580, 600));
-            root.Arrange(new Rect(0, 0, 580, 600));
-            root.UpdateLayout();
-            Check(headerTabs.ActualWidth >= 192 &&
-                identity.TranslatePoint(new Point(identity.ActualWidth, 0), header).X <= headerTabs.TranslatePoint(new Point(), header).X &&
-                headerTabs.TranslatePoint(new Point(headerTabs.ActualWidth, 0), header).X <= toggle.TranslatePoint(new Point(), header).X,
-                "compact header fits the minimum window width without overlapping");
+            void LayoutAt(double width)
+            {
+                root.Measure(new Size(width, 600));
+                root.Arrange(new Rect(0, 0, width, 600));
+                root.UpdateLayout();
+            }
+            Rect HeaderBounds(FrameworkElement element) =>
+                new Rect(element.TranslatePoint(new Point(), header), new Size(element.ActualWidth, element.ActualHeight));
+            void CheckHeaderBounds()
+            {
+                var elements = new FrameworkElement[] { identity, headerTabs, start, stop, toggle };
+                var bounds = elements.Select(HeaderBounds).ToArray();
+                var area = new Rect(0, 0, header.ActualWidth, header.ActualHeight);
+                Check(bounds.All(b => b.Width > 0 && b.Height > 0 && area.Contains(b)),
+                    "all header controls fit within the header");
+                for (int i = 0; i < bounds.Length; i++)
+                    for (int j = i + 1; j < bounds.Length; j++)
+                    {
+                        var intersection = Rect.Intersect(bounds[i], bounds[j]);
+                        Check(intersection.IsEmpty || intersection.Width < 0.1 || intersection.Height < 0.1,
+                            "header controls do not overlap");
+                    }
+            }
+            LayoutAt(1000);
+            Check(ReferenceEquals(start.Parent, streamControls) && ReferenceEquals(stop.Parent, streamControls),
+                "streaming controls belong to the common header");
+            Check(header.ActualHeight <= 48 && version.Text == "v0.3.0", "single compact header row at normal width");
+            CheckHeaderBounds();
+            LayoutAt(580);
+            Check(headerTabs.ActualWidth >= 192 && header.ActualHeight > 48 &&
+                HeaderBounds(start).Top >= HeaderBounds(headerTabs).Bottom - 0.1,
+                "streaming controls wrap beneath tabs at minimum width");
+            CheckHeaderBounds();
+            LayoutAt(1000);
+            Check(header.ActualHeight <= 48, "header returns to one row after enlarging the window");
             ApplyLayout(window);
             foreach (var control in new Control[] { password, source, slider, level, toggle })
                 control.ApplyTemplate();
@@ -211,7 +239,9 @@ internal static class Program
             ApplyLayout(window);
             Check(ColorOf(spotifyId.Foreground) == Color.FromRgb(0x18, 0x23, 0x38), "Spotify follows global light theme");
             Check(spotifyStore.Load().ClientId == clientId, "theme change preserves Spotify settings");
-            Check(Find<Button>(window, "StopButton").Visibility == Visibility.Visible, "global stop control remains visible on Spotify tab");
+            Check(start.Visibility == Visibility.Visible && stop.Visibility == Visibility.Visible &&
+                start.ActualHeight > 0 && stop.ActualHeight > 0 && !start.IsEnabled && !stop.IsEnabled,
+                "both global streaming controls remain visible and disabled offline on Spotify tab");
             tabs.SelectedIndex = 0;
             ApplyLayout(window);
             Check(password.Password == dummy && slider.Value == 42, "audio tab state retained");

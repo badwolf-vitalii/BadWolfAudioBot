@@ -32,6 +32,8 @@ public partial class MainWindow : Window
 
     private TextBlock VersionText => (TextBlock)MainTabs.Template.FindName("VersionText", MainTabs);
     private Button ThemeToggle => (Button)MainTabs.Template.FindName("ThemeToggle", MainTabs);
+    private Button StartButton => (Button)MainTabs.Template.FindName("StartButton", MainTabs);
+    private Button StopButton => (Button)MainTabs.Template.FindName("StopButton", MainTabs);
 
     public MainWindow() : this(new SettingsStore()) { }
 
