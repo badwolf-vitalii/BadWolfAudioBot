@@ -3,7 +3,7 @@ using Discord.WebSocket;
 
 namespace BadWolfAudioBot;
 
-internal enum ChatPlaybackAction { Play, Stop, Pause, Resume, Next, Previous, Volume, VolumeUp, VolumeDown, Like }
+internal enum ChatPlaybackAction { Play, Stop, Pause, Resume, Next, Previous, Volume, VolumeUp, VolumeDown, Like, NowPlaying }
 
 internal sealed record ChatPlaybackRequest(ChatPlaybackAction Action, string? Song = null, int? Level = null);
 
@@ -23,6 +23,7 @@ internal sealed class DiscordPlaybackCommands : IDisposable
     [
         ("play", "Play a Spotify track link or search for the first matching track", ChatPlaybackAction.Play),
         ("like", "Save the current track to the controller account's Liked Songs", ChatPlaybackAction.Like),
+        ("nowplaying", "Show the current Spotify track and playback progress", ChatPlaybackAction.NowPlaying),
         ("stop", "Stop playback (pause without disconnecting the bot)", ChatPlaybackAction.Stop),
         ("pause", "Pause the current track", ChatPlaybackAction.Pause),
         ("resume", "Resume the current track", ChatPlaybackAction.Resume),

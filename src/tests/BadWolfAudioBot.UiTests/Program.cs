@@ -330,14 +330,17 @@ internal static class Program
     private static void CheckDiscordCommands()
     {
         var builders = DiscordPlaybackCommands.BuildCommands();
-        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "like", "stop", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
-            "all ten Discord slash commands");
+        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "like", "nowplaying", "stop", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
+            "all eleven Discord slash commands");
         Check(builders[0].Options.Count == 1 && builders[0].Options[0].Name == "song" &&
             builders[0].Options[0].IsRequired == true && builders[0].Options[0].MaxLength == 500,
             "required song argument");
         foreach (var builder in builders) _ = builder.Build();
         Check(DiscordPlaybackCommands.TryParse("like", null, out var like) &&
             like == new ChatPlaybackRequest(ChatPlaybackAction.Like), "parse like command");
+        Check(DiscordPlaybackCommands.TryParse("nowplaying", null, out var now) &&
+            now == new ChatPlaybackRequest(ChatPlaybackAction.NowPlaying), "parse nowplaying command");
+        CheckNowPlayingPresentation();
         Check(DiscordPlaybackCommands.TryParse("volume", null, 0, out var mute) && mute!.Level == 0 &&
             DiscordPlaybackCommands.TryParse("volume", null, 100, out var full) && full!.Level == 100 &&
             DiscordPlaybackCommands.TryParse("volume", null, out var query) && query!.Level is null &&
@@ -362,6 +365,50 @@ internal static class Program
             !ChatPlaybackAccess.IsAllowed(true, true, 1, 1, 2, 2, 2, true) &&
             !ChatPlaybackAccess.IsAllowed(true, true, 1, 1, null, null, null, false),
             "deny disabled, offline, different guild/channel, DM, bot and missing voice state");
+    }
+
+    private static void CheckNowPlayingPresentation()
+    {
+        var nicknames = new List<string?>();
+        var activities = new List<string?>();
+        bool permission = true, failRestore = false;
+        var presentation = new DiscordNowPlaying("Original",
+            (name, _) =>
+            {
+                if (failRestore && name == "Original") throw new InvalidOperationException();
+                nicknames.Add(name); return Task.CompletedTask;
+            },
+            name => { activities.Add(name); return Task.CompletedTask; },
+            () => permission, _ => { });
+        var track = new BadWolfAudioBot.Spotify.SpotifyTrack("spotify:track:test", "Song", "Artist");
+        var state = new BadWolfAudioBot.Spotify.SpotifyPlayback(track, true, 1000, 240000);
+        void Publish(BadWolfAudioBot.Spotify.SpotifyPlayback value) =>
+            presentation.PublishAsync(value, default).GetAwaiter().GetResult();
+        Publish(state);
+        Publish(state with { ProgressMs = 2000 });
+        Check(nicknames.SequenceEqual(new[] { "Artist — Song" }) &&
+            activities.SequenceEqual(new[] { "Artist — Song" }), "progress updates do not spam nickname or presence");
+        Publish(state with { Playing = false });
+        Check(nicknames.Count == 1 && activities.Last() == "Paused: Artist — Song", "pause changes only activity");
+        Publish(state with { Track = track with { Name = "Next song" } });
+        Check(nicknames.Last() == "Artist — Next song", "track change updates nickname");
+        failRestore = true;
+        presentation.RestoreAsync(default).GetAwaiter().GetResult();
+        Check(presentation.NeedsRestore && activities.Last() is null, "failed nickname restoration remains pending");
+        failRestore = false;
+        presentation.RestoreAsync(default).GetAwaiter().GetResult();
+        Check(!presentation.NeedsRestore && nicknames.Last() == "Original", "cleanup restores original nickname and clears activity");
+        permission = false;
+        Publish(state);
+        Check(nicknames.Last() == "Original" && activities.Last() == "Artist — Song",
+            "missing nickname permission does not prevent activity");
+        presentation.RestoreAsync(default).GetAwaiter().GetResult();
+        var withoutNickname = new DiscordNowPlaying(null,
+            (name, _) => { nicknames.Add(name); return Task.CompletedTask; },
+            _ => Task.CompletedTask, () => true, _ => { });
+        withoutNickname.PublishAsync(state, default).GetAwaiter().GetResult();
+        withoutNickname.RestoreAsync(default).GetAwaiter().GetResult();
+        Check(nicknames.Last() is null, "cleanup removes temporary nickname if the bot had none");
     }
 
     private static void RunStartupSpotifyTest()
@@ -437,6 +484,10 @@ internal static class Program
                 handler.LastWrite == "play" && handler.LastBody.Contains("spotify:track:0123456789ABCDEFGHIJKL"),
                 "remote play resolves direct track link");
             handler.CurrentTrack = true;
+            int writesBeforeNowPlaying = handler.Writes;
+            string nowPlaying = Execute(ChatPlaybackAction.NowPlaying);
+            Check(nowPlaying.Contains("Linked track") && nowPlaying.Contains("01:37 / 04:32") &&
+                handler.Writes == writesBeforeNowPlaying && handler.Likes == 0, "nowplaying reports actual progress without writing");
             Check(Execute(ChatPlaybackAction.Like).Contains("Saved to Liked Songs: Linked track") && handler.Likes == 1,
                 "remote like saves the actual selected device track");
             handler.OnPlayback = () => handler.CurrentTrack = false;
@@ -523,7 +574,7 @@ internal static class Program
                     Playback++;
                     OnPlayback?.Invoke();
                     if (CurrentTrack)
-                        body = """{"is_playing":true,"device":{"id":"startup-edge"},"item":{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Linked track"}}""";
+                        body = """{"is_playing":true,"progress_ms":97000,"device":{"id":"startup-edge"},"item":{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Linked track","duration_ms":272000}}""";
                     else
                     {
                         status = HttpStatusCode.NoContent;

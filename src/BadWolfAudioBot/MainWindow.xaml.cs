@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private bool darkTheme;
     private DiscordSocketClient? client;
     private DiscordPlaybackCommands? playbackCommands;
+    private readonly Dictionary<ulong, DiscordNowPlaying> nowPlayingSessions = new();
     private CancellationTokenSource? streamStop;
     private AudioRelay? relay;
     private readonly CancellationTokenSource shutdown = new();
@@ -355,6 +356,8 @@ public partial class MainWindow : Window
         }
         finally { updatingDiscordSelections = false; }
         if (socket is null) return;
+        await RestoreNowPlayingAsync();
+        nowPlayingSessions.Clear();
         try { await socket.StopAsync(); }
         finally
         {
@@ -393,7 +396,7 @@ public partial class MainWindow : Window
         {
             await commands.EnsureRegisteredAsync(guild);
             if (IsCurrent())
-                DiscordCommandsStatus.Text = "Commands ready: /play, /like, /stop, /pause, /resume, /next, /prev, /volume, /volumeup, /volumedown. Enable above and join the bot's live voice channel.";
+                DiscordCommandsStatus.Text = "Commands ready: /play, /like, /nowplaying, /stop, /pause, /resume, /next, /prev, /volume, /volumeup, /volumedown. Enable above and join the bot's live voice channel.";
         }
         catch (Exception ex)
         {
@@ -611,6 +614,47 @@ public partial class MainWindow : Window
         await operation;
     }
 
+    private async Task MonitorNowPlayingAsync(DiscordNowPlaying presentation, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            TimeSpan delay = TimeSpan.FromSeconds(8);
+            try
+            {
+                var state = await spotifyPanel.ReadPlaybackForPresenceAsync(ct);
+                ct.ThrowIfCancellationRequested();
+                if (state is not null) await presentation.PublishAsync(state, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (Exception ex)
+            {
+                // Metadata is optional: never interrupt the voice relay or
+                // keep advertising a track whose current state is unknown.
+                DiagnosticLog.Write("Now playing", $"Spotify status unavailable: {ex.GetType().Name}.");
+                delay = ex is Spotify.SpotifyException { RetryAfter: TimeSpan retry }
+                    ? (retry > TimeSpan.FromMinutes(1) ? retry : TimeSpan.FromMinutes(1))
+                    : TimeSpan.FromSeconds(30);
+                if (!ct.IsCancellationRequested)
+                    await presentation.PublishAsync(Spotify.SpotifyPlayback.Empty, ct);
+            }
+            try { await Task.Delay(delay, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+        }
+    }
+
+    private async Task RestoreNowPlayingAsync()
+    {
+        foreach (var pair in nowPlayingSessions.ToArray())
+        {
+            // Voice/shutdown cancellation must not cancel nickname cleanup.
+            // Retain a failed restoration for another attempt before the next
+            // stream or disconnect, preserving the original nickname.
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            await pair.Value.RestoreAsync(cleanup.Token);
+            if (!pair.Value.NeedsRestore) nowPlayingSessions.Remove(pair.Key);
+        }
+    }
+
     private async Task StreamAsync(AudioSource source, SocketVoiceChannel channel, AudioSource? localOutput)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
@@ -624,13 +668,25 @@ public partial class MainWindow : Window
         activeChannelId = channel.Id;
         UpdateControls();
         StatusText.Text = $"Connecting to #{channel.Name}…";
+        Task metadata = Task.CompletedTask;
         try
         {
+            await RestoreNowPlayingAsync();
+            stop.Token.ThrowIfCancellationRequested();
             await activeRelay.RunAsync(source, channel, () =>
             {
                 streaming = true;
                 UpdateControls();
                 StatusText.Text = $"LIVE • #{channel.Name} • {source.Label}";
+                if (client is { } socket)
+                {
+                    if (!nowPlayingSessions.TryGetValue(channel.Guild.Id, out var presentation))
+                    {
+                        presentation = new DiscordNowPlaying(socket, channel.Guild);
+                        nowPlayingSessions.Add(channel.Guild.Id, presentation);
+                    }
+                    metadata = MonitorNowPlayingAsync(presentation, stop.Token);
+                }
             }, stop.Token, localOutput, message => Post(() =>
             {
                 if (!closing && ReferenceEquals(relay, activeRelay))
@@ -646,6 +702,12 @@ public partial class MainWindow : Window
         finally
         {
             streaming = false;
+            stop.Cancel();
+            // Wait for the final in-flight metadata update before restoring.
+            try { await metadata; }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            catch (Exception ex) { DiagnosticLog.Write("Now playing", $"Monitor stopped: {ex.GetType().Name}."); }
+            await RestoreNowPlayingAsync();
             activeChannelId = null;
             relay = null;
             streamStop = null;

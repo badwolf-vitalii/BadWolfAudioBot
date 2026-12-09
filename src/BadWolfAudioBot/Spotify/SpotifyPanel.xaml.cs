@@ -441,6 +441,46 @@ public partial class SpotifyPanel : UserControl
         }
     }
 
+    // The presence monitor shares the existing serialized API operation gate.
+    // It never discovers or selects a device, sends playback commands, or
+    // publishes metadata from an unrelated active Spotify Connect device.
+    // Null means the gate is busy; Empty means there is no publishable track.
+    internal async Task<SpotifyPlayback?> ReadPlaybackForPresenceAsync(CancellationToken voiceToken)
+    {
+        voiceToken.ThrowIfCancellationRequested();
+        if (closing || api?.HasSession != true) return SpotifyPlayback.Empty;
+        if (busy) return null;
+        if (browserNavigating || DeviceBox.SelectedItem is not SpotifyDevice device)
+            return SpotifyPlayback.Empty;
+        var current = api;
+        long generation = deviceGeneration;
+        SpotifyPlayback? result = null;
+        Exception? error = null;
+        await RunAsync(async shutdownToken =>
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(shutdownToken, voiceToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            try
+            {
+                result = await current.GetPlaybackAsync(timeout.Token, device.Id,
+                    ignoreOtherDevice: true, logPlayback: false);
+                voiceToken.ThrowIfCancellationRequested();
+                if (closing || browserNavigating || generation != deviceGeneration ||
+                    !ReferenceEquals(api, current) || (DeviceBox.SelectedItem as SpotifyDevice)?.Id != device.Id)
+                    result = SpotifyPlayback.Empty;
+                if (!closing)
+                {
+                    TrackText.Text = result.Track?.Label ?? "No track information";
+                    TrackStatus.Text = result.Track is null ? "No current track on the selected device." :
+                        result.Playing ? "Now playing" : "Paused";
+                }
+            }
+            catch (Exception ex) { error = ex; }
+        });
+        if (error is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+        return result;
+    }
+
     private void Device_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (!updatingDevices && DeviceBox?.SelectedItem is SpotifyDevice selected)
@@ -563,6 +603,18 @@ public partial class SpotifyPanel : UserControl
                 {
                     var track = await SearchAndPlayCoreAsync(request.Song!.Trim(), ct, allowed);
                     result = track is null ? "No tracks found." : "Playback requested: " + track.Label;
+                }
+                else if (request.Action == ChatPlaybackAction.NowPlaying)
+                {
+                    CheckPlaybackAllowed(allowed, ct);
+                    var current = api ?? throw new SpotifyException("Connect Spotify first.");
+                    long generation = deviceGeneration;
+                    var device = await GetCommandDeviceAsync(current, generation, ct);
+                    CheckPlaybackAllowed(allowed, ct);
+                    var playback = await current.GetPlaybackAsync(ct, device.Id);
+                    EnsureDeviceGeneration(generation);
+                    CheckPlaybackAllowed(allowed, ct);
+                    result = playback.Describe();
                 }
                 else if (request.Action == ChatPlaybackAction.Like)
                 {

@@ -124,9 +124,23 @@ handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/tracks/" + linkedId, (r,
 try { await api.ResolveTrackAsync(linkedUri, default); throw new Exception("Missing track accepted"); }
 catch (SpotifyException ex) { Check(ex.Message.Contains("track was not found"), "missing link gives track error"); }
 handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player", (r,b) =>
-    Reply(HttpStatusCode.OK, """{"is_playing":true,"device":{"id":"device1"},"item":{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Current track"}}"""));
+    Reply(HttpStatusCode.OK, """{"is_playing":true,"progress_ms":97000,"device":{"id":"device1"},"item":{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Current track","duration_ms":272000,"artists":[{"name":"Artist"}]}}"""));
 var playing = await api.GetPlaybackAsync(default, "device1");
-Check(playing.Track?.Uri == linkedUri, "read actual current track on selected device");
+Check(playing.Track?.Uri == linkedUri && playing.ProgressMs == 97000 && playing.DurationMs == 272000,
+    "read actual current track and progress on selected device");
+Check(playing.Nickname == "Artist — Current track" && playing.Activity == playing.Nickname &&
+    playing.Describe().Contains("01:37 / 04:32"), "artist-first display and accurate progress");
+Check((playing with { Playing = false }).Activity == "Paused: Artist — Current track" &&
+    (playing with { Playing = false }).Describe().Contains("Paused"), "paused playback is identified");
+Check((playing with { ProgressMs = null }).Describe().Contains("unavailable") &&
+    (playing with { DurationMs = 0 }).Describe().Contains("unavailable") &&
+    (playing with { ProgressMs = 999999 }).Describe().Contains("04:32 / 04:32"),
+    "unknown or out-of-range progress is handled");
+string longName = SpotifyPlayback.LimitText(new string('a', 30) + "🎵🎵", 32);
+Check(longName.Length <= 32 && !longName.Any(char.IsSurrogate) && longName.EndsWith("…"),
+    "nickname truncation never splits an emoji");
+Check(SpotifyPlayback.LimitText("Artist\n — Track", 32) == "Artist — Track",
+    "nickname is a single line");
 string libraryUrl = "https://api.spotify.com/v1/me/library?uris=" + Uri.EscapeDataString(linkedUri);
 handler.Add(HttpMethod.Put, libraryUrl, (r,b) =>
 {
@@ -141,6 +155,10 @@ handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player", (r,b) =>
     Reply(HttpStatusCode.OK, """{"is_playing":true,"device":{"id":"other-device"},"item":{"uri":"spotify:track:0123456789ABCDEFGHIJKL"}}"""));
 try { await api.GetPlaybackAsync(default, "device1"); throw new Exception("Wrong device accepted"); }
 catch (SpotifyException ex) { Check(ex.Message.Contains("another Spotify Connect device"), "do not like track from another device"); }
+handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player", (r,b) =>
+    Reply(HttpStatusCode.OK, """{"is_playing":true,"device":{"id":"other-device"},"item":{"uri":"spotify:track:0123456789ABCDEFGHIJKL"}}"""));
+Check((await api.GetPlaybackAsync(default, "device1", ignoreOtherDevice: true)).Track is null,
+    "passive presence never publishes another device's track");
 handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player", (r,b) => Reply(HttpStatusCode.NoContent));
 Check((await api.GetPlaybackAsync(default, "device1")).Track is null, "no current track is safe");
 Check(handler.Remaining == 0, "link and library requests use expected endpoints only");
@@ -173,7 +191,8 @@ await restored.ControlAsync(PlaybackCommand.Next, "device1", default);
 handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player", (r,b) =>
     Reply(HttpStatusCode.TooManyRequests, """{"error":{"reason":"QUOTA_EXCEEDED"}}"""));
 try { await restored.GetPlaybackAsync(default); throw new Exception("Rate limit not reported"); }
-catch (SpotifyException ex) { Check(ex.Message.Contains("quota exceeded"), "no automatic retries on quota limit"); }
+catch (SpotifyException ex) { Check(ex.Message.Contains("quota exceeded") && ex.StatusCode == HttpStatusCode.TooManyRequests &&
+    ex.RetryAfter >= TimeSpan.FromMinutes(10), "no automatic retries on quota limit; expose monitor backoff"); }
 var expired = new SpotifyApi(http, "test-client", "expired-refresh", token => saved = token);
 handler.Add(HttpMethod.Post, "https://accounts.spotify.com/api/token", (r,b) =>
     Reply(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}"""));
