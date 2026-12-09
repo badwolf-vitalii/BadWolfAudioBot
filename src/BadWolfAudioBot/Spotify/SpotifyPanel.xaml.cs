@@ -711,6 +711,22 @@ public partial class SpotifyPanel : UserControl
                     }
                     StatusText.Text = result;
                 }
+                else if (request.Action is ChatPlaybackAction.Shuffle or ChatPlaybackAction.Repeat)
+                {
+                    CheckPlaybackAllowed(allowed, ct);
+                    var current = api ?? throw new SpotifyException("Connect Spotify first.");
+                    long generation = deviceGeneration;
+                    var device = await GetCommandDeviceAsync(current, generation, ct);
+                    void CheckModeAccess()
+                    {
+                        EnsureDeviceGeneration(generation);
+                        CheckPlaybackAllowed(allowed, ct);
+                    }
+                    CheckModeAccess();
+                    result = await current.ChangePlaybackModeAsync(device.Id, request.Action == ChatPlaybackAction.Shuffle,
+                        request.Mode, CheckModeAccess, ct);
+                    StatusText.Text = result;
+                }
                 else if (request.Action == ChatPlaybackAction.NowPlaying)
                 {
                     CheckPlaybackAllowed(allowed, ct);

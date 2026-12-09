@@ -47,7 +47,8 @@ internal sealed record SpotifyTrack(string Uri, string Name, string Artists)
 
 // A snapshot of actual Spotify playback, not the last requested track.
 // Unknown progress/duration remain unknown rather than being fabricated.
-internal sealed record SpotifyPlayback(SpotifyTrack? Track, bool Playing, int? ProgressMs, int? DurationMs)
+internal sealed record SpotifyPlayback(SpotifyTrack? Track, bool Playing, int? ProgressMs, int? DurationMs,
+    bool? ShuffleEnabled = null, string? RepeatMode = null)
 {
     internal static SpotifyPlayback Empty { get; } = new(null, false, null, null);
 
@@ -55,16 +56,29 @@ internal sealed record SpotifyPlayback(SpotifyTrack? Track, bool Playing, int? P
     internal string? Activity => Track is null ? null :
         LimitText((Playing ? "" : "Paused: ") + Track.ArtistFirstLabel, 128);
 
+    internal static string ShuffleLabel(bool? enabled) => enabled switch
+    {
+        true => "On", false => "Off", _ => "Unavailable"
+    };
+
+    internal static string RepeatLabel(string? mode) => mode switch
+    {
+        "off" => "Off", "context" => "Playlist / album", "track" => "Track", _ => "Unavailable"
+    };
+
+    internal string DescribeModes() =>
+        $"Shuffle: {ShuffleLabel(ShuffleEnabled)} | Repeat: {RepeatLabel(RepeatMode)}";
+
     internal string Describe()
     {
-        if (Track is null) return "No current Spotify track on the selected device.";
+        if (Track is null) return "No current Spotify track on the selected device.\n" + DescribeModes();
         string state = Playing ? "▶ Playing" : "⏸ Paused";
         if (ProgressMs is not int progress || DurationMs is not int duration || duration <= 0)
-            return $"{state}: {Track.ArtistFirstLabel}\nPlayback progress unavailable.";
+            return $"{state}: {Track.ArtistFirstLabel}\nPlayback progress unavailable.\n{DescribeModes()}";
         progress = Math.Clamp(progress, 0, duration);
         int filled = Math.Clamp((int)(10.0 * progress / duration), 0, 10);
         string bar = new string('━', filled) + new string('─', 10 - filled);
-        return $"{state}: {Track.ArtistFirstLabel}\n{bar}  {FormatTime(progress)} / {FormatTime(duration)}";
+        return $"{state}: {Track.ArtistFirstLabel}\n{bar}  {FormatTime(progress)} / {FormatTime(duration)}\n{DescribeModes()}";
     }
 
     private static string FormatTime(int milliseconds)
@@ -424,6 +438,69 @@ internal sealed partial class SpotifyApi
         using var response = await SendAsync(method, $"me/player/{endpoint}?device_id=" + Uri.EscapeDataString(deviceId), null, ct);
     }
 
+    // Mode changes read the actual selected-device state. Do not infer the
+    // opposite of an unknown value, switch devices, or replay a toggle after
+    // an ambiguous failure. Spotify accepts explicit state-setting requests.
+    internal async Task<string> ChangePlaybackModeAsync(string deviceId, bool shuffle, string? mode,
+        Action checkAllowed, CancellationToken ct)
+    {
+        void Check()
+        {
+            ct.ThrowIfCancellationRequested();
+            checkAllowed();
+        }
+
+        if (shuffle && mode is not (null or "on" or "off" or "status") ||
+            !shuffle && mode is not (null or "off" or "context" or "track" or "status"))
+            throw new SpotifyException("Invalid playback mode.");
+        Check();
+        var before = await GetPlaybackAsync(ct, deviceId);
+        Check();
+        string label = shuffle ? "Shuffle" : "Repeat";
+        if (mode == "status") return before.DescribeModes();
+
+        string desired, current, desiredLabel;
+        if (shuffle)
+        {
+            if (before.ShuffleEnabled is not bool enabled)
+                throw new SpotifyException("Shuffle state is unavailable on the selected device. Start Spotify playback first.");
+            current = enabled ? "true" : "false";
+            desired = (mode is null ? !enabled : mode == "on") ? "true" : "false";
+            desiredLabel = SpotifyPlayback.ShuffleLabel(desired == "true");
+        }
+        else
+        {
+            if (before.RepeatMode is not ("off" or "context" or "track"))
+                throw new SpotifyException("Repeat state is unavailable on the selected device. Start Spotify playback first.");
+            current = before.RepeatMode;
+            desired = mode ?? (current switch { "off" => "context", "context" => "track", _ => "off" });
+            desiredLabel = SpotifyPlayback.RepeatLabel(desired);
+        }
+        if (desired == current) return before.DescribeModes();
+
+        string endpoint = shuffle ? "shuffle" : "repeat";
+        Check();
+        using (var response = await SendAsync(HttpMethod.Put,
+            $"me/player/{endpoint}?state={desired}&device_id=" + Uri.EscapeDataString(deviceId), null, ct, Check))
+        { }
+
+        // A 204 acknowledges the request, not necessarily an already updated
+        // playback snapshot. Read back once; no polling or repeated writes.
+        try
+        {
+            Check();
+            var after = await GetPlaybackAsync(ct, deviceId);
+            Check();
+            bool confirmed = shuffle ? after.ShuffleEnabled == (desired == "true") : after.RepeatMode == desired;
+            if (confirmed) return after.DescribeModes();
+        }
+        catch (Exception ex) when (ex is SpotifyException or HttpRequestException or OperationCanceledException or JsonException)
+        {
+            Log($"Playback mode readback unavailable: {ex.GetType().Name}.");
+        }
+        return $"{label}: {desiredLabel} requested (Spotify accepted; current state not yet confirmed). Use /nowplaying or status to check.";
+    }
+
     // Only recover from an explicitly rejected device command (404). Do not
     // retry timeouts, rate limits, permission errors, or a failed search.
     internal async Task<SpotifyDevice> ExecuteWithDeviceRecoveryAsync(SpotifyDevice target,
@@ -499,8 +576,14 @@ internal sealed partial class SpotifyApi
         var track = root.TryGetProperty("item", out var item) ? ParseTrack(item) : null;
         // Preserve the reported playback flag even for non-track/unknown media.
         // Metadata consumers still clear the Discord display when Track is null.
+        bool? shuffle = root.TryGetProperty("shuffle_state", out var shuffleState) ? shuffleState.ValueKind switch
+        {
+            JsonValueKind.True => true, JsonValueKind.False => false, _ => null
+        } : null;
+        string? repeat = String(root, "repeat_state");
+        if (repeat is not ("off" or "context" or "track")) repeat = null;
         return new(track, True(root, "is_playing"), NonNegativeInt(root, "progress_ms"),
-            track is null ? null : NonNegativeInt(item, "duration_ms"));
+            track is null ? null : NonNegativeInt(item, "duration_ms"), shuffle, repeat);
     }
 
     private static SpotifyTrack? ParseTrack(JsonElement item)

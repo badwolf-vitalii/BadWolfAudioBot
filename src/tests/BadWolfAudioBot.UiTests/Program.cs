@@ -361,8 +361,8 @@ internal static class Program
     private static void CheckDiscordCommands()
     {
         var builders = DiscordPlaybackCommands.BuildCommands();
-        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "playlist", "like", "unlike", "nowplaying", "stop", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
-            "all thirteen Discord slash commands");
+        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "playlist", "like", "unlike", "nowplaying", "shuffle", "repeat", "stop", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
+            "all fifteen Discord slash commands");
         Check(builders[0].Options.Count == 1 && builders[0].Options[0].Name == "song" &&
             builders[0].Options[0].IsRequired == true && builders[0].Options[0].MaxLength == 500,
             "required song argument");
@@ -382,6 +382,31 @@ internal static class Program
             !DiscordPlaybackCommands.TryParse("playlist", null, null, null, " ", out _) &&
             !DiscordPlaybackCommands.TryParse("playlist", null, null, null, new string('x', 251), out _),
             "parse playlist name and reject conflicting or invalid arguments");
+        var shuffleOptions = builders.Single(b => b.Name == "shuffle").Options;
+        var repeatOptions = builders.Single(b => b.Name == "repeat").Options;
+        Check(shuffleOptions.Count == 1 && shuffleOptions[0].Name == "state" && shuffleOptions[0].Choices.Count == 3 &&
+            repeatOptions.Count == 1 && repeatOptions[0].Name == "mode" && repeatOptions[0].Choices.Count == 4,
+            "shuffle and repeat offer native Discord mode choices");
+        Check(DiscordPlaybackCommands.TryParse("shuffle", null, out var toggleShuffle) &&
+            toggleShuffle == new ChatPlaybackRequest(ChatPlaybackAction.Shuffle), "parse shuffle toggle");
+        Check(DiscordPlaybackCommands.TryParse("repeat", null, null, null, null, "context", out var repeatContext) &&
+            repeatContext == new ChatPlaybackRequest(ChatPlaybackAction.Repeat, Mode: "context") &&
+            !DiscordPlaybackCommands.TryParse("shuffle", null, null, null, null, "track", out _) &&
+            !DiscordPlaybackCommands.TryParse("repeat", null, null, null, null, "on", out _),
+            "parse explicit playback modes and reject invalid choices");
+        var menus = DiscordPlaybackCommands.BuildContextCommands();
+        Check(menus.Select(x => x.Name).SequenceEqual(new[] { "Toggle Shuffle", "Cycle Repeat", "Playback status" }),
+            "register three user context menu commands");
+        foreach (var menu in menus) _ = menu.Build();
+        Check(DiscordPlaybackCommands.TryParseContext("Toggle Shuffle", 10, 10, out var menuShuffle) &&
+            menuShuffle == new ChatPlaybackRequest(ChatPlaybackAction.Shuffle) &&
+            DiscordPlaybackCommands.TryParseContext("Cycle Repeat", 10, 10, out var menuRepeat) &&
+            menuRepeat == new ChatPlaybackRequest(ChatPlaybackAction.Repeat) &&
+            DiscordPlaybackCommands.TryParseContext("Playback status", 10, 10, out var menuStatus) &&
+            menuStatus == new ChatPlaybackRequest(ChatPlaybackAction.NowPlaying) &&
+            !DiscordPlaybackCommands.TryParseContext("Toggle Shuffle", 10, 11, out _) &&
+            !DiscordPlaybackCommands.TryParseContext("Toggle Shuffle", null, 10, out _),
+            "context commands only target the connected bot and reuse playback actions");
         foreach (var builder in builders) _ = builder.Build();
         Check(DiscordPlaybackCommands.TryParse("like", null, out var like) &&
             like == new ChatPlaybackRequest(ChatPlaybackAction.Like), "parse like command");
@@ -521,12 +546,12 @@ internal static class Program
 
             ulong requestId = 100;
             string Execute(ChatPlaybackAction action, string? song = null, Func<bool>? allowed = null,
-                CancellationToken token = default, string? playlistName = null, ulong? playlistUserId = null)
+                CancellationToken token = default, string? playlistName = null, ulong? playlistUserId = null, string? mode = null)
             {
                 var identity = new DiscordRequestIdentity(++requestId, 10, 20, 30, "alice", "Alice");
                 var member = playlistUserId is ulong target
                     ? identity with { UserId = target, Username = "bob", DisplayName = "Bob" } : null;
-                var task = spotify.ExecuteChatCommandAsync(new(action, song, PlaylistUserId: playlistUserId, PlaylistName: playlistName),
+                var task = spotify.ExecuteChatCommandAsync(new(action, song, PlaylistUserId: playlistUserId, PlaylistName: playlistName, Mode: mode),
                     allowed ?? (() => true), token, identity, member);
                 PumpUntil(() => task.IsCompleted, TimeSpan.FromSeconds(10), "Discord command completes: " + action);
                 return task.GetAwaiter().GetResult();
@@ -553,6 +578,20 @@ internal static class Program
             string nowPlaying = Execute(ChatPlaybackAction.NowPlaying);
             Check(nowPlaying.Contains("Linked track") && nowPlaying.Contains("01:37 / 04:32") &&
                 handler.Writes == writesBeforeNowPlaying && handler.Likes == 0, "nowplaying reports actual progress without writing");
+            Check(nowPlaying.Contains("Shuffle: Off | Repeat: Off"), "nowplaying includes actual shuffle and repeat");
+            Check(Execute(ChatPlaybackAction.Shuffle).Contains("Shuffle: On") && handler.Shuffle &&
+                handler.LastWrite == "shuffle", "remote shuffle toggles the selected playback device");
+            Check(Execute(ChatPlaybackAction.Repeat).Contains("Repeat: Playlist / album") &&
+                handler.Repeat == "context" && handler.LastWrite == "repeat", "remote repeat cycles to playlist");
+            Check(Execute(ChatPlaybackAction.Repeat, mode: "track").Contains("Repeat: Track") &&
+                handler.Repeat == "track", "remote repeat explicitly selects track");
+            int modeWrites = handler.Writes;
+            Check(Execute(ChatPlaybackAction.Shuffle, mode: "status").Contains("Shuffle: On | Repeat: Track") &&
+                handler.Writes == modeWrites, "remote mode status is read only");
+            Check(Execute(ChatPlaybackAction.Repeat, mode: "off", allowed: () => false).Contains("not available") &&
+                handler.Writes == modeWrites, "unauthorized mode change sends nothing");
+            Check(Execute(ChatPlaybackAction.Shuffle, mode: "off").Contains("Shuffle: Off") &&
+                !handler.Shuffle, "remote shuffle explicitly disables shuffle");
             Check(Execute(ChatPlaybackAction.Like).Contains("Added to playlist 'Alice': Linked track") && handler.Likes == 1,
                 "remote like adds actual selected device track to caller playlist");
             Check(Execute(ChatPlaybackAction.Playlist).Contains("playlist 'Alice'") &&
@@ -654,7 +693,8 @@ internal static class Program
     private sealed class StartupSpotifyHandler : HttpMessageHandler
     {
         internal int Tokens, Devices, Playback, Profiles, Writes, Likes, Unlikes;
-        internal bool CurrentTrack, PlaylistExists, PlaylistContainsTrack;
+        internal bool CurrentTrack, PlaylistExists, PlaylistContainsTrack, Shuffle;
+        internal string Repeat = "off";
         internal Action? OnPlayback;
         internal string LastWrite = "", LastBody = "";
         internal Action? OnSearch;
@@ -680,7 +720,12 @@ internal static class Program
                     Playback++;
                     OnPlayback?.Invoke();
                     if (CurrentTrack)
-                        body = """{"is_playing":true,"progress_ms":97000,"device":{"id":"startup-edge"},"item":{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Linked track","duration_ms":272000}}""";
+                        body = System.Text.Json.JsonSerializer.Serialize(new
+                        {
+                            is_playing = true, progress_ms = 97000, device = new { id = "startup-edge" },
+                            item = new { uri = "spotify:track:0123456789ABCDEFGHIJKL", name = "Linked track", duration_ms = 272000 },
+                            shuffle_state = Shuffle, repeat_state = Repeat
+                        });
                     else
                     {
                         status = HttpStatusCode.NoContent;
@@ -729,6 +774,22 @@ internal static class Program
                     {
                         OnSearch?.Invoke();
                         body = """{"tracks":{"items":[{"uri":"spotify:track:test","name":"Test track","artists":[{"name":"Test artist"}]}]}}""";
+                    }
+                    else if (request.Method == HttpMethod.Put &&
+                        url.StartsWith("https://api.spotify.com/v1/me/player/shuffle?state=", StringComparison.Ordinal) &&
+                        url.EndsWith("&device_id=startup-edge", StringComparison.Ordinal))
+                    {
+                        Shuffle = url.Contains("state=true", StringComparison.Ordinal);
+                        LastWrite = "shuffle"; Writes++;
+                        status = HttpStatusCode.NoContent; body = "";
+                    }
+                    else if (request.Method == HttpMethod.Put &&
+                        url.StartsWith("https://api.spotify.com/v1/me/player/repeat?state=", StringComparison.Ordinal) &&
+                        url.EndsWith("&device_id=startup-edge", StringComparison.Ordinal))
+                    {
+                        Repeat = request.RequestUri!.Query.Split('&')[0]["?state=".Length..];
+                        LastWrite = "repeat"; Writes++;
+                        status = HttpStatusCode.NoContent; body = "";
                     }
                     else if ((request.Method == HttpMethod.Put || request.Method == HttpMethod.Post) &&
                         url.StartsWith("https://api.spotify.com/v1/me/player/", StringComparison.Ordinal) &&

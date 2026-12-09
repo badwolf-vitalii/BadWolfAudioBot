@@ -3,10 +3,10 @@ using Discord.WebSocket;
 
 namespace BadWolfAudioBot;
 
-internal enum ChatPlaybackAction { Play, Stop, Pause, Resume, Next, Previous, Volume, VolumeUp, VolumeDown, Like, Unlike, NowPlaying, Playlist }
+internal enum ChatPlaybackAction { Play, Stop, Pause, Resume, Next, Previous, Volume, VolumeUp, VolumeDown, Like, Unlike, NowPlaying, Playlist, Shuffle, Repeat }
 
 internal sealed record ChatPlaybackRequest(ChatPlaybackAction Action, string? Song = null, int? Level = null,
-    ulong? PlaylistUserId = null, string? PlaylistName = null);
+    ulong? PlaylistUserId = null, string? PlaylistName = null, string? Mode = null);
 
 internal static class ChatPlaybackAccess
 {
@@ -26,7 +26,9 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         ("playlist", "Play your playlist, a Discord member’s playlist or a Spotify playlist by name or link", ChatPlaybackAction.Playlist),
         ("like", "Add the current track to your personal playlist on the controller account", ChatPlaybackAction.Like),
         ("unlike", "Remove the current track from your personal playlist", ChatPlaybackAction.Unlike),
-        ("nowplaying", "Show the current Spotify track and playback progress", ChatPlaybackAction.NowPlaying),
+        ("nowplaying", "Show the current Spotify track, progress, shuffle and repeat", ChatPlaybackAction.NowPlaying),
+        ("shuffle", "Toggle shuffle or select on/off/status", ChatPlaybackAction.Shuffle),
+        ("repeat", "Cycle repeat or select off/context/track/status", ChatPlaybackAction.Repeat),
         ("stop", "Stop playback (pause without disconnecting the bot)", ChatPlaybackAction.Stop),
         ("pause", "Pause the current track", ChatPlaybackAction.Pause),
         ("resume", "Resume the current track", ChatPlaybackAction.Resume),
@@ -37,18 +39,26 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         ("volumedown", "Decrease Discord streaming volume by 10 percentage points", ChatPlaybackAction.VolumeDown)
     ];
 
+    private static readonly (string Name, ChatPlaybackAction Action)[] ContextDefinitions =
+    [
+        ("Toggle Shuffle", ChatPlaybackAction.Shuffle),
+        ("Cycle Repeat", ChatPlaybackAction.Repeat),
+        ("Playback status", ChatPlaybackAction.NowPlaying)
+    ];
+
     private readonly DiscordSocketClient socket;
-    private readonly Func<SocketSlashCommand, ChatPlaybackRequest, Task<string>> execute;
+    private readonly Func<SocketInteraction, ChatPlaybackRequest, Task<string>> execute;
     private readonly CancellationTokenSource lifetime = new();
     private readonly Dictionary<ulong, Task> registrations = new();
     private bool disposed;
 
     internal DiscordPlaybackCommands(DiscordSocketClient socket,
-        Func<SocketSlashCommand, ChatPlaybackRequest, Task<string>> execute)
+        Func<SocketInteraction, ChatPlaybackRequest, Task<string>> execute)
     {
         this.socket = socket;
         this.execute = execute;
         socket.SlashCommandExecuted += OnSlashCommand;
+        socket.UserCommandExecuted += OnUserCommand;
     }
 
     internal static SlashCommandBuilder[] BuildCommands() => Definitions.Select(definition =>
@@ -63,6 +73,15 @@ internal sealed class DiscordPlaybackCommands : IDisposable
             builder.AddOption("name", ApplicationCommandOptionType.String, "Spotify playlist name or direct playlist link/URI",
                 isRequired: false, minLength: 1, maxLength: 250);
         }
+        if (definition.Action == ChatPlaybackAction.Shuffle)
+            builder.AddOption(new SlashCommandOptionBuilder().WithName("state")
+                .WithDescription("On, off, or show status; omit to toggle").WithType(ApplicationCommandOptionType.String)
+                .WithRequired(false).AddChoice("On", "on").AddChoice("Off", "off").AddChoice("Status", "status"));
+        if (definition.Action == ChatPlaybackAction.Repeat)
+            builder.AddOption(new SlashCommandOptionBuilder().WithName("mode")
+                .WithDescription("Repeat mode; omit to cycle").WithType(ApplicationCommandOptionType.String)
+                .WithRequired(false).AddChoice("Off", "off").AddChoice("Playlist / album", "context")
+                .AddChoice("Track", "track").AddChoice("Status", "status"));
         if (definition.Action == ChatPlaybackAction.Volume)
             builder.AddOption("level", ApplicationCommandOptionType.Integer, "Stream volume (0-100); omit to show it",
                 isRequired: false, minValue: 0, maxValue: 100);
@@ -76,7 +95,11 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         TryParse(name, song, level, null, null, out request);
 
     internal static bool TryParse(string name, string? song, long? level, ulong? playlistUserId,
-        string? playlistName, out ChatPlaybackRequest? request)
+        string? playlistName, out ChatPlaybackRequest? request) =>
+        TryParse(name, song, level, playlistUserId, playlistName, null, out request);
+
+    internal static bool TryParse(string name, string? song, long? level, ulong? playlistUserId,
+        string? playlistName, string? mode, out ChatPlaybackRequest? request)
     {
         request = null;
         foreach (var definition in Definitions)
@@ -95,12 +118,37 @@ internal sealed class DiscordPlaybackCommands : IDisposable
                     (playlistUserId.HasValue && query is not null)) return false;
                 request = new(definition.Action, PlaylistUserId: playlistUserId, PlaylistName: query);
             }
+            else if (definition.Action is ChatPlaybackAction.Shuffle or ChatPlaybackAction.Repeat)
+            {
+                if (definition.Action == ChatPlaybackAction.Shuffle && mode is not (null or "on" or "off" or "status") ||
+                    definition.Action == ChatPlaybackAction.Repeat && mode is not (null or "off" or "context" or "track" or "status"))
+                    return false;
+                request = new(definition.Action, Mode: mode);
+            }
             else if (definition.Action == ChatPlaybackAction.Volume)
             {
                 if (level is < 0 or > 100) return false;
                 request = new(definition.Action, Level: (int?)level);
             }
             else request = new(definition.Action);
+            return true;
+        }
+        return false;
+    }
+
+    internal static UserCommandBuilder[] BuildContextCommands() => ContextDefinitions
+        .Select(x => new UserCommandBuilder().WithName(x.Name)).ToArray();
+
+    // Discord displays user context commands for users generally, not just
+    // this bot. Reject a command targeting another user or another bot.
+    internal static bool TryParseContext(string name, ulong? botId, ulong targetId, out ChatPlaybackRequest? request)
+    {
+        request = null;
+        if (!botId.HasValue || targetId != botId.Value) return false;
+        foreach (var definition in ContextDefinitions)
+        {
+            if (definition.Name != name) continue;
+            request = new(definition.Action);
             return true;
         }
         return false;
@@ -144,6 +192,42 @@ internal sealed class DiscordPlaybackCommands : IDisposable
             ct.ThrowIfCancellationRequested();
             await guild.CreateApplicationCommandAsync(builder.Build(), new RequestOptions { CancelToken = ct });
         }
+        foreach (var builder in BuildContextCommands())
+        {
+            ct.ThrowIfCancellationRequested();
+            await guild.CreateApplicationCommandAsync(builder.Build(), new RequestOptions { CancelToken = ct });
+        }
+    }
+
+    private Task OnUserCommand(SocketUserCommand interaction)
+    {
+        if (disposed || !ContextDefinitions.Any(x => x.Name == interaction.CommandName)) return Task.CompletedTask;
+        _ = HandleUserCommandAsync(interaction);
+        return Task.CompletedTask;
+    }
+
+    private async Task HandleUserCommandAsync(SocketUserCommand interaction)
+    {
+        try
+        {
+            await interaction.DeferAsync(ephemeral: true);
+            string result;
+            if (disposed) result = "The desktop controller is disconnecting.";
+            else if (!TryParseContext(interaction.CommandName, socket.CurrentUser?.Id, interaction.Data.Member.Id, out var request))
+                result = "Use this command on the BadWolfAudioBot user.";
+            else result = await execute(interaction, request!);
+            await ReplyAsync(interaction, result);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Write("Discord commands", $"Context interaction failed: {ex.GetType().Name}.");
+        }
+    }
+
+    private static async Task ReplyAsync(SocketInteraction interaction, string result)
+    {
+        if (result.Length > 1800) result = result[..1800] + "…";
+        await interaction.FollowupAsync(result, ephemeral: true, allowedMentions: AllowedMentions.None);
     }
 
     private Task OnSlashCommand(SocketSlashCommand interaction)
@@ -166,17 +250,21 @@ internal sealed class DiscordPlaybackCommands : IDisposable
             object? rawName = interaction.Data.Options.FirstOrDefault(x => x.Name == "name")?.Value;
             ulong? playlistUserId = (rawUser as IUser)?.Id;
             string? playlistName = rawName as string;
+            object? rawMode = interaction.Data.Options.FirstOrDefault(x => x.Name ==
+                (interaction.Data.Name == "shuffle" ? "state" : "mode"))?.Value;
+            string? mode = rawMode as string;
             string result;
             if (disposed) result = "The desktop controller is disconnecting.";
             else if ((rawLevel is not null && level is null) || (rawUser is not null && playlistUserId is null) ||
-                (rawName is not null && playlistName is null) ||
-                !TryParse(interaction.Data.Name, song, level, playlistUserId, playlistName, out var request))
+                (rawName is not null && playlistName is null) || (rawMode is not null && mode is null) ||
+                !TryParse(interaction.Data.Name, song, level, playlistUserId, playlistName, mode, out var request))
                 result = interaction.Data.Name == "playlist"
                     ? "Use /playlist without arguments, or specify either user or name (not both)."
-                    : "Invalid command argument. Enter a song title or a volume between 0 and 100.";
+                    : interaction.Data.Name is "shuffle" or "repeat"
+                        ? "Choose a supported playback mode or omit the option to toggle/cycle."
+                        : "Invalid command argument. Enter a song title or a volume between 0 and 100.";
             else result = await execute(interaction, request!);
-            if (result.Length > 1800) result = result[..1800] + "…";
-            await interaction.FollowupAsync(result, ephemeral: true, allowedMentions: AllowedMentions.None);
+            await ReplyAsync(interaction, result);
         }
         catch (Exception ex)
         {
@@ -190,6 +278,7 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         if (disposed) return;
         disposed = true;
         socket.SlashCommandExecuted -= OnSlashCommand;
+        socket.UserCommandExecuted -= OnUserCommand;
         lifetime.Cancel();
         lifetime.Dispose();
     }

@@ -145,6 +145,86 @@ Check(longName.Length <= 32 && !longName.Any(char.IsSurrogate) && longName.EndsW
     "nickname truncation never splits an emoji");
 Check(SpotifyPlayback.LimitText("Artist\n — Track", 32) == "Artist — Track",
     "nickname is a single line");
+// Read actual playback state before any mode change and verify it once afterwards.
+const string modeDevice = "device1";
+const string playbackUrl = "https://api.spotify.com/v1/me/player";
+void ModeSnapshot(bool shuffle, string repeat, string device = modeDevice)
+{
+    handler.Add(HttpMethod.Get, playbackUrl, (r,b) => Reply(HttpStatusCode.OK, JsonSerializer.Serialize(new
+    {
+        is_playing = true, device = new { id = device }, shuffle_state = shuffle, repeat_state = repeat
+    })));
+}
+void ModeWrite(string endpoint, string state, HttpStatusCode response = HttpStatusCode.NoContent)
+{
+    handler.Add(HttpMethod.Put, playbackUrl + "/" + endpoint + "?state=" + state + "&device_id=" + modeDevice, (r,b) =>
+    {
+        Check(b == "", "mode API uses explicit state and device ID, no request body");
+        return Reply(response);
+    });
+}
+Task<string> Mode(bool shuffle, string? mode = null, Action? check = null) =>
+    api.ChangePlaybackModeAsync(modeDevice, shuffle, mode, check ?? (() => { }), default);
+ModeSnapshot(false, "off");
+ModeWrite("shuffle", "true");
+ModeSnapshot(true, "off");
+Check((await Mode(true)).Contains("Shuffle: On | Repeat: Off"), "shuffle toggles actual state and confirms readback");
+ModeSnapshot(true, "context");
+ModeWrite("shuffle", "false");
+ModeSnapshot(false, "context");
+Check((await Mode(true, "off")).Contains("Shuffle: Off | Repeat: Playlist / album"), "explicit shuffle off preserves actual repeat mode");
+ModeSnapshot(false, "context");
+Check((await Mode(true, "off")).Contains("Shuffle: Off"), "explicit current shuffle setting avoids a redundant write");
+ModeSnapshot(true, "off");
+ModeWrite("repeat", "context");
+ModeSnapshot(true, "context");
+Check((await Mode(false)).Contains("Repeat: Playlist / album"), "cycle repeat off to context");
+ModeSnapshot(true, "context");
+ModeWrite("repeat", "track");
+ModeSnapshot(true, "track");
+Check((await Mode(false)).Contains("Repeat: Track"), "cycle repeat context to track");
+ModeSnapshot(false, "track");
+ModeWrite("repeat", "off");
+ModeSnapshot(false, "off");
+Check((await Mode(false)).Contains("Repeat: Off"), "cycle repeat track to off");
+ModeSnapshot(false, "off");
+ModeWrite("repeat", "track");
+ModeSnapshot(false, "track");
+Check((await Mode(false, "track")).Contains("Repeat: Track"), "explicit repeat track setting");
+ModeSnapshot(true, "track");
+Check((await Mode(false, "status")).Contains("Shuffle: On | Repeat: Track"), "status reads actual modes without writing");
+ModeSnapshot(false, "off");
+ModeWrite("shuffle", "true");
+ModeSnapshot(false, "off");
+Check((await Mode(true, "on")).Contains("not yet confirmed"), "stale Spotify readback never claims the new mode is confirmed");
+ModeSnapshot(false, "off");
+ModeWrite("repeat", "context");
+handler.Add(HttpMethod.Get, playbackUrl, (r,b) => Reply(HttpStatusCode.TooManyRequests));
+Check((await Mode(false)).Contains("not yet confirmed"), "readback rate limit never retries an accepted mode change");
+handler.Add(HttpMethod.Get, playbackUrl, (r,b) => Reply(HttpStatusCode.OK,
+    """{"is_playing":true,"device":{"id":"device1"},"shuffle_state":null,"repeat_state":"unexpected"}"""));
+try { await Mode(true); throw new Exception("Unknown shuffle accepted"); }
+catch (SpotifyException ex) { Check(ex.Message.Contains("Shuffle state is unavailable"), "unknown shuffle cannot be toggled"); }
+handler.Add(HttpMethod.Get, playbackUrl, (r,b) => Reply(HttpStatusCode.NoContent));
+try { await Mode(false); throw new Exception("Unknown repeat accepted"); }
+catch (SpotifyException ex) { Check(ex.Message.Contains("Repeat state is unavailable"), "no active playback cannot be cycled"); }
+ModeSnapshot(true, "track", "another-device");
+try { await Mode(true); throw new Exception("Wrong device accepted"); }
+catch (SpotifyException ex) { Check(ex.Message.Contains("another Spotify Connect device"), "mode command never affects an unrelated active device"); }
+bool modeAllowed = true;
+handler.Add(HttpMethod.Get, playbackUrl, (r,b) =>
+{
+    modeAllowed = false;
+    return Reply(HttpStatusCode.OK, """{"device":{"id":"device1"},"shuffle_state":false,"repeat_state":"off"}""");
+});
+try
+{
+    await Mode(true, "on", () => { if (!modeAllowed) throw new SpotifyException("Permission revoked"); });
+    throw new Exception("Revoked mode command accepted");
+}
+catch (SpotifyException ex) { Check(ex.Message.Contains("Permission revoked"), "revocation during mode lookup prevents any write"); }
+Check(handler.Remaining == 0, "mode commands use only expected endpoints and never replay a toggle");
+
 string musicDirectory = Path.Combine(Path.GetTempPath(), "BadWolfAudioBot.MusicTests", Guid.NewGuid().ToString("N"));
 try
 {

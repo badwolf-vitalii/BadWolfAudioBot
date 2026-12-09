@@ -396,7 +396,7 @@ public partial class MainWindow : Window
         {
             await commands.EnsureRegisteredAsync(guild);
             if (IsCurrent())
-                DiscordCommandsStatus.Text = "Commands ready: /play, /playlist, /like, /unlike, /nowplaying, /stop, /pause, /resume, /next, /prev, /volume, /volumeup, /volumedown. Enable above and join the bot's live voice channel.";
+                DiscordCommandsStatus.Text = "Commands ready: /play, /playlist, /like, /unlike, /nowplaying, /shuffle, /repeat, /stop, /pause, /resume, /next, /prev, /volume, /volumeup, /volumedown. Enable above and join the bot's live voice channel. Right-click the bot > Apps for playback modes.";
         }
         catch (Exception ex)
         {
@@ -407,7 +407,7 @@ public partial class MainWindow : Window
     }
 
     private Task<string> ExecuteDiscordPlaybackAsync(DiscordSocketClient socket,
-        SocketSlashCommand interaction, ChatPlaybackRequest request)
+        SocketInteraction interaction, ChatPlaybackRequest request)
     {
         // Re-evaluate the live voice session before each outgoing playback command,
         // including the retry after Spotify device ID rotation.
@@ -440,7 +440,7 @@ public partial class MainWindow : Window
         {
             // Discord resolves the native User option; do not guess based on a
             // nickname or require the target to be in the active voice channel.
-            var target = interaction.Data.Options.FirstOrDefault(x => x.Name == "user")?.Value as IUser;
+            var target = (interaction as SocketSlashCommand)?.Data.Options.FirstOrDefault(x => x.Name == "user")?.Value as IUser;
             if (target is null || target.Id != targetId || target.IsBot)
                 return Task.FromResult("Select a Discord member using the user option.");
             var guildUser = socket.GetGuild(interaction.GuildId.Value)?.GetUser(targetId) ?? target as SocketGuildUser;
