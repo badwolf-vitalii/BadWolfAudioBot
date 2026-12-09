@@ -396,7 +396,7 @@ public partial class MainWindow : Window
         {
             await commands.EnsureRegisteredAsync(guild);
             if (IsCurrent())
-                DiscordCommandsStatus.Text = "Commands ready: /play, /like, /unlike, /nowplaying, /stop, /pause, /resume, /next, /prev, /volume, /volumeup, /volumedown. Enable above and join the bot's live voice channel.";
+                DiscordCommandsStatus.Text = "Commands ready: /play, /playlist, /like, /unlike, /nowplaying, /stop, /pause, /resume, /next, /prev, /volume, /volumeup, /volumedown. Enable above and join the bot's live voice channel.";
         }
         catch (Exception ex)
         {
@@ -435,7 +435,19 @@ public partial class MainWindow : Window
             return Task.FromResult("Playback commands are not available in this voice session.");
         var identity = new DiscordRequestIdentity(interaction.Id, interaction.GuildId.Value, channelId,
             caller.Id, caller.Username, caller.DisplayName);
-        return spotifyPanel.ExecuteChatCommandAsync(request, Allowed, streamStop.Token, identity);
+        DiscordRequestIdentity? playlistOwner = null;
+        if (request.Action == ChatPlaybackAction.Playlist && request.PlaylistUserId is ulong targetId)
+        {
+            // Discord resolves the native User option; do not guess based on a
+            // nickname or require the target to be in the active voice channel.
+            var target = interaction.Data.Options.FirstOrDefault(x => x.Name == "user")?.Value as IUser;
+            if (target is null || target.Id != targetId || target.IsBot)
+                return Task.FromResult("Select a Discord member using the user option.");
+            var guildUser = socket.GetGuild(interaction.GuildId.Value)?.GetUser(targetId) ?? target as SocketGuildUser;
+            playlistOwner = identity with { UserId = targetId, Username = target.Username,
+                DisplayName = guildUser?.DisplayName ?? target.Username };
+        }
+        return spotifyPanel.ExecuteChatCommandAsync(request, Allowed, streamStop.Token, identity, playlistOwner);
     }
 
     internal string ApplyStreamVolumeCommand(ChatPlaybackRequest request)

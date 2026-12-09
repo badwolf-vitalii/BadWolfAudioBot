@@ -98,11 +98,15 @@ internal static class SpotifyTrackLink
     internal static bool IsTrackId(string id) =>
         id.Length == 22 && id.All(c => char.IsAsciiLetterOrDigit(c));
 
-    internal static bool TryGetTrackId(string input, out string id)
+    internal static bool TryGetTrackId(string input, out string id) => TryGetCatalogId(input, "track", out id);
+
+    internal static bool TryGetPlaylistId(string input, out string id) => TryGetCatalogId(input, "playlist", out id);
+
+    private static bool TryGetCatalogId(string input, string kind, out string id)
     {
         id = "";
         input = input.Trim();
-        const string prefix = "spotify:track:";
+        string prefix = "spotify:" + kind + ":";
         if (input.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
         {
             string value = input[prefix.Length..];
@@ -119,7 +123,7 @@ internal static class SpotifyTrackLink
         string[] parts = url.AbsolutePath.Trim('/').Split('/');
         if (parts.Length == 3 && parts[0].StartsWith("intl-", StringComparison.Ordinal))
             parts = parts[1..];
-        if (parts.Length != 2 || parts[0] != "track" || !IsTrackId(parts[1])) return false;
+        if (parts.Length != 2 || parts[0] != kind || !IsTrackId(parts[1])) return false;
         id = parts[1];
         return true;
     }

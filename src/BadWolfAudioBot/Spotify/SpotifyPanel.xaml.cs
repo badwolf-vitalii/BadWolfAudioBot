@@ -588,22 +588,33 @@ public partial class SpotifyPanel : UserControl
     // Both local and Discord commands use the same operation gate and device
     // recovery; remote commands cannot choose an unrelated device automatically.
     internal async Task<string> ExecuteChatCommandAsync(ChatPlaybackRequest request, Func<bool> allowed,
-        CancellationToken voiceSessionToken, DiscordRequestIdentity? identity = null)
+        CancellationToken voiceSessionToken, DiscordRequestIdentity? identity = null,
+        DiscordRequestIdentity? playlistOwner = null)
     {
-        if ((request.Action is ChatPlaybackAction.Like or ChatPlaybackAction.Unlike) && identity is null)
+        if ((request.Action is ChatPlaybackAction.Like or ChatPlaybackAction.Unlike or ChatPlaybackAction.Playlist) && identity is null)
             return "A Discord user identity is required for playlist commands.";
-        // Record only authorized Discord /play requests, not desktop playback or
-        // rejected calls from outside the active voice channel.
-        if (request.Action != ChatPlaybackAction.Play || identity is null || closing ||
+        if (request.Action == ChatPlaybackAction.Playlist &&
+            ((request.PlaylistUserId.HasValue && playlistOwner?.UserId != request.PlaylistUserId) ||
+             (request.PlaylistUserId.HasValue && request.PlaylistName is not null) ||
+             (request.PlaylistName is not null && (string.IsNullOrWhiteSpace(request.PlaylistName) || request.PlaylistName.Length > 250))))
+            return "Use /playlist without arguments, or specify either user or name (not both).";
+        // Record authorized Discord /play and /playlist requests, not desktop
+        // playback or rejected calls from outside the active voice channel.
+        bool isPlaylist = request.Action == ChatPlaybackAction.Playlist;
+        bool isTrack = request.Action == ChatPlaybackAction.Play;
+        if ((!isTrack && !isPlaylist) || identity is null || closing ||
             voiceSessionToken.IsCancellationRequested || !allowed() ||
-            string.IsNullOrWhiteSpace(request.Song) || request.Song.Length > 500)
-            return await ExecuteChatCommandCoreAsync(request, allowed, voiceSessionToken, identity, null);
+            (isTrack && (string.IsNullOrWhiteSpace(request.Song) || request.Song.Length > 500)))
+            return await ExecuteChatCommandCoreAsync(request, allowed, voiceSessionToken, identity, playlistOwner, null);
+        string query = isPlaylist
+            ? request.PlaylistName?.Trim() ?? (request.PlaylistUserId.HasValue ? $"<@{request.PlaylistUserId.Value}>" : "own playlist")
+            : request.Song!.Trim();
 
         var outcome = new PlayRequestOutcome();
         bool recorded = false, historyError = false;
         try
         {
-            recorded = musicStore.BeginRequest(identity, request.Song.Trim());
+            recorded = musicStore.BeginRequest(identity, query, isPlaylist ? "playlist" : "track");
             if (!recorded) return "This playback request has already been processed.";
         }
         catch (Exception ex) when (DiscordMusicStore.IsStorageError(ex))
@@ -615,7 +626,7 @@ public partial class SpotifyPanel : UserControl
         string response;
         try
         {
-            response = await ExecuteChatCommandCoreAsync(request, allowed, voiceSessionToken, identity, outcome);
+            response = await ExecuteChatCommandCoreAsync(request, allowed, voiceSessionToken, identity, playlistOwner, outcome);
         }
         finally
         {
@@ -633,7 +644,8 @@ public partial class SpotifyPanel : UserControl
     }
 
     private async Task<string> ExecuteChatCommandCoreAsync(ChatPlaybackRequest request, Func<bool> allowed,
-        CancellationToken voiceSessionToken, DiscordRequestIdentity? identity, PlayRequestOutcome? outcome)
+        CancellationToken voiceSessionToken, DiscordRequestIdentity? identity, DiscordRequestIdentity? playlistOwner,
+        PlayRequestOutcome? outcome)
     {
         if (closing || voiceSessionToken.IsCancellationRequested || !allowed())
             return "Playback commands are not available in this voice session.";
@@ -657,6 +669,47 @@ public partial class SpotifyPanel : UserControl
                     if (outcome is not null) outcome.Status = "failed";
                     var track = await SearchAndPlayCoreAsync(request.Song!.Trim(), ct, allowed, outcome);
                     result = track is null ? "No tracks found." : "Playback requested: " + track.Label;
+                }
+                else if (request.Action == ChatPlaybackAction.Playlist)
+                {
+                    if (outcome is not null) outcome.Status = "failed";
+                    CheckPlaybackAllowed(allowed, ct);
+                    var current = api ?? throw new SpotifyException("Connect Spotify first.");
+                    long generation = deviceGeneration;
+                    var device = await GetCommandDeviceAsync(current, generation, ct);
+                    void CheckPlaylistAccess()
+                    {
+                        EnsureDeviceGeneration(generation);
+                        CheckPlaybackAllowed(allowed, ct);
+                    }
+                    CheckPlaylistAccess();
+                    var member = playlistOwner ?? identity!;
+                    StatusText.Text = "Resolving Spotify playlist…";
+                    var playlist = request.PlaylistName is string name
+                        ? await current.ResolveNamedPlaylistAsync(name, CheckPlaylistAccess, ct)
+                        : await current.ResolvePersonalPlaylistAsync(musicStore, member, CheckPlaylistAccess, ct);
+                    if (outcome is not null) outcome.Playlist = playlist;
+                    CheckPlaylistAccess();
+                    if (playlist is null)
+                    {
+                        if (outcome is not null) outcome.Status = "not_found";
+                        result = request.PlaylistName is not null ? "No matching Spotify playlist found." :
+                            $"No playlist exists for '{member.DisplayName}'. Use /like to create your own playlist.";
+                    }
+                    else
+                    {
+                        device = await ExecuteDeviceCommandAsync(current, device, generation,
+                            async (target, token) =>
+                            {
+                                await current.PlayPlaylistAsync(playlist, target.Id, token, CheckPlaylistAccess);
+                                if (outcome is not null) outcome.Status = "accepted";
+                            }, ct, allowed);
+                        EnsureDeviceGeneration(generation);
+                        TrackText.Text = playlist.Name;
+                        TrackStatus.Text = "Playlist playback requested on " + device.Name + ".";
+                        result = $"Playback requested: playlist '{playlist.Name}' — {playlist.Link}";
+                    }
+                    StatusText.Text = result;
                 }
                 else if (request.Action == ChatPlaybackAction.NowPlaying)
                 {

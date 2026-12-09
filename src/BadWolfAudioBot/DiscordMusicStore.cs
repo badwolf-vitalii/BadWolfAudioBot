@@ -17,6 +17,7 @@ internal sealed class PlayRequestOutcome
 {
     internal string Status { get; set; } = "rejected";
     internal SpotifyTrack? Track { get; set; }
+    internal SpotifyPlaylist? Playlist { get; set; }
 }
 
 internal sealed class DiscordMusicStore(string? databasePath = null)
@@ -42,7 +43,9 @@ internal sealed class DiscordMusicStore(string? databasePath = null)
         try
         {
             connection.Open();
+            using var transaction = connection.BeginTransaction();
             using var command = connection.CreateCommand();
+            command.Transaction = transaction;
             command.CommandText = """
                 CREATE TABLE IF NOT EXISTS play_requests (
                     interaction_id TEXT PRIMARY KEY NOT NULL,
@@ -57,6 +60,9 @@ internal sealed class DiscordMusicStore(string? databasePath = null)
                     track_uri TEXT,
                     track_name TEXT,
                     artists TEXT,
+                    request_kind TEXT NOT NULL DEFAULT 'track',
+                    playlist_uri TEXT,
+                    playlist_name TEXT,
                     status TEXT NOT NULL CHECK (status IN
                         ('pending','accepted','not_found','rejected','failed','cancelled'))
                 );
@@ -71,6 +77,24 @@ internal sealed class DiscordMusicStore(string? databasePath = null)
                 );
                 """;
             command.ExecuteNonQuery();
+            // Upgrade existing 0.4.0 development databases without losing
+            // history or playlist bindings. A transaction makes this atomic.
+            command.CommandText = "PRAGMA table_info(play_requests);";
+            var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var rows = command.ExecuteReader())
+                while (rows.Read()) columns.Add(rows.GetString(1));
+            foreach (var (column, definition) in new[]
+            {
+                ("request_kind", "TEXT NOT NULL DEFAULT 'track'"),
+                ("playlist_uri", "TEXT"),
+                ("playlist_name", "TEXT")
+            })
+            {
+                if (columns.Contains(column)) continue;
+                command.CommandText = $"ALTER TABLE play_requests ADD COLUMN {column} {definition};";
+                command.ExecuteNonQuery();
+            }
+            transaction.Commit();
             return connection;
         }
         catch { connection.Dispose(); throw; }
@@ -79,14 +103,14 @@ internal sealed class DiscordMusicStore(string? databasePath = null)
     private static string Id(ulong value) => value.ToString(CultureInfo.InvariantCulture);
     private static string UtcNow() => DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
 
-    internal bool BeginRequest(DiscordRequestIdentity request, string query)
+    internal bool BeginRequest(DiscordRequestIdentity request, string query, string requestKind = "track")
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = """
             INSERT INTO play_requests(interaction_id, requested_at_utc, guild_id, channel_id,
-                user_id, username, display_name, query, status)
-            VALUES ($id, $utc, $guild, $channel, $user, $username, $display, $query, 'pending')
+                user_id, username, display_name, query, request_kind, status)
+            VALUES ($id, $utc, $guild, $channel, $user, $username, $display, $query, $kind, 'pending')
             ON CONFLICT(interaction_id) DO NOTHING;
             """;
         command.Parameters.AddWithValue("$id", Id(request.InteractionId));
@@ -97,6 +121,7 @@ internal sealed class DiscordMusicStore(string? databasePath = null)
         command.Parameters.AddWithValue("$username", request.Username);
         command.Parameters.AddWithValue("$display", request.DisplayName);
         command.Parameters.AddWithValue("$query", query);
+        command.Parameters.AddWithValue("$kind", requestKind);
         return command.ExecuteNonQuery() == 1;
     }
 
@@ -106,7 +131,8 @@ internal sealed class DiscordMusicStore(string? databasePath = null)
         using var command = connection.CreateCommand();
         command.CommandText = """
             UPDATE play_requests SET completed_at_utc = $utc, track_uri = $uri,
-                track_name = $name, artists = $artists, status = $status
+                track_name = $name, artists = $artists, status = $status,
+                playlist_uri = $playlistUri, playlist_name = $playlistName
             WHERE interaction_id = $id AND status = 'pending';
             """;
         command.Parameters.AddWithValue("$id", Id(interactionId));
@@ -115,6 +141,8 @@ internal sealed class DiscordMusicStore(string? databasePath = null)
         command.Parameters.AddWithValue("$name", (object?)outcome.Track?.Name ?? DBNull.Value);
         command.Parameters.AddWithValue("$artists", (object?)outcome.Track?.Artists ?? DBNull.Value);
         command.Parameters.AddWithValue("$status", outcome.Status);
+        command.Parameters.AddWithValue("$playlistUri", (object?)outcome.Playlist?.Uri ?? DBNull.Value);
+        command.Parameters.AddWithValue("$playlistName", (object?)outcome.Playlist?.Name ?? DBNull.Value);
         command.ExecuteNonQuery();
     }
 

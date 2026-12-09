@@ -361,11 +361,27 @@ internal static class Program
     private static void CheckDiscordCommands()
     {
         var builders = DiscordPlaybackCommands.BuildCommands();
-        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "like", "unlike", "nowplaying", "stop", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
-            "all twelve Discord slash commands");
+        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "playlist", "like", "unlike", "nowplaying", "stop", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
+            "all thirteen Discord slash commands");
         Check(builders[0].Options.Count == 1 && builders[0].Options[0].Name == "song" &&
             builders[0].Options[0].IsRequired == true && builders[0].Options[0].MaxLength == 500,
             "required song argument");
+        var playlistOptions = builders.Single(b => b.Name == "playlist").Options;
+        Check(playlistOptions.Count == 2 && playlistOptions[0].Name == "user" &&
+            playlistOptions[0].Type == Discord.ApplicationCommandOptionType.User &&
+            playlistOptions[0].IsRequired != true && playlistOptions[1].Name == "name" &&
+            playlistOptions[1].Type == Discord.ApplicationCommandOptionType.String && playlistOptions[1].IsRequired != true,
+            "playlist has native Discord member mention and optional name arguments");
+        Check(DiscordPlaybackCommands.TryParse("playlist", null, out var own) &&
+            own == new ChatPlaybackRequest(ChatPlaybackAction.Playlist), "parse own playlist");
+        Check(DiscordPlaybackCommands.TryParse("playlist", null, null, 123, null, out var member) &&
+            member == new ChatPlaybackRequest(ChatPlaybackAction.Playlist, PlaylistUserId: 123), "parse mentioned user playlist");
+        Check(DiscordPlaybackCommands.TryParse("playlist", null, null, null, "  Rock Mix  ", out var named) &&
+            named == new ChatPlaybackRequest(ChatPlaybackAction.Playlist, PlaylistName: "Rock Mix") &&
+            !DiscordPlaybackCommands.TryParse("playlist", null, null, 123, "Rock Mix", out _) &&
+            !DiscordPlaybackCommands.TryParse("playlist", null, null, null, " ", out _) &&
+            !DiscordPlaybackCommands.TryParse("playlist", null, null, null, new string('x', 251), out _),
+            "parse playlist name and reject conflicting or invalid arguments");
         foreach (var builder in builders) _ = builder.Build();
         Check(DiscordPlaybackCommands.TryParse("like", null, out var like) &&
             like == new ChatPlaybackRequest(ChatPlaybackAction.Like), "parse like command");
@@ -505,10 +521,13 @@ internal static class Program
 
             ulong requestId = 100;
             string Execute(ChatPlaybackAction action, string? song = null, Func<bool>? allowed = null,
-                CancellationToken token = default)
+                CancellationToken token = default, string? playlistName = null, ulong? playlistUserId = null)
             {
                 var identity = new DiscordRequestIdentity(++requestId, 10, 20, 30, "alice", "Alice");
-                var task = spotify.ExecuteChatCommandAsync(new(action, song), allowed ?? (() => true), token, identity);
+                var member = playlistUserId is ulong target
+                    ? identity with { UserId = target, Username = "bob", DisplayName = "Bob" } : null;
+                var task = spotify.ExecuteChatCommandAsync(new(action, song, PlaylistUserId: playlistUserId, PlaylistName: playlistName),
+                    allowed ?? (() => true), token, identity, member);
                 PumpUntil(() => task.IsCompleted, TimeSpan.FromSeconds(10), "Discord command completes: " + action);
                 return task.GetAwaiter().GetResult();
             }
@@ -536,6 +555,23 @@ internal static class Program
                 handler.Writes == writesBeforeNowPlaying && handler.Likes == 0, "nowplaying reports actual progress without writing");
             Check(Execute(ChatPlaybackAction.Like).Contains("Added to playlist 'Alice': Linked track") && handler.Likes == 1,
                 "remote like adds actual selected device track to caller playlist");
+            Check(Execute(ChatPlaybackAction.Playlist).Contains("playlist 'Alice'") &&
+                handler.LastWrite == "play" && handler.LastBody.Contains("spotify:playlist:1111111111111111111111"),
+                "remote playlist plays the caller's full playlist context");
+            Check(Execute(ChatPlaybackAction.Playlist, playlistUserId: 31).Contains("playlist 'Bob'") &&
+                handler.LastBody.Contains("spotify:playlist:2222222222222222222222"),
+                "remote playlist plays mentioned member's playlist using their stable identity");
+            Check(Execute(ChatPlaybackAction.Playlist, playlistName: "rock mix").Contains("playlist 'Rock Mix'") &&
+                handler.LastBody.Contains("spotify:playlist:3333333333333333333333"),
+                "remote playlist plays followed Spotify playlist by name");
+            Check(Execute(ChatPlaybackAction.Playlist, playlistName: "Public Rock").Contains("playlist 'Public Rock'") &&
+                handler.LastBody.Contains("spotify:playlist:4444444444444444444444"),
+                "remote playlist searches Spotify catalog when the name is absent from the library");
+            int playlistWrites = handler.Writes;
+            Check(Execute(ChatPlaybackAction.Playlist, playlistUserId: 99).Contains("No playlist exists") &&
+                handler.Writes == playlistWrites, "missing member playlist does not start unrelated playback");
+            Check(Execute(ChatPlaybackAction.Playlist, playlistName: "Public Rock", allowed: () => false).Contains("not available") &&
+                handler.Writes == playlistWrites, "unauthorized playlist request cannot start playback");
             Check(Execute(ChatPlaybackAction.Like).Contains("Already in playlist") && handler.Likes == 1,
                 "repeat like does not duplicate track");
             Check(Execute(ChatPlaybackAction.Unlike).Contains("Removed from playlist 'Alice': Linked track") && handler.Unlikes == 1,
@@ -566,12 +602,18 @@ internal static class Program
             {
                 db.Open();
                 using var command = db.CreateCommand();
-                command.CommandText = "SELECT status, COUNT(*) FROM play_requests GROUP BY status";
-                using var rows = command.ExecuteReader();
+                command.CommandText = "SELECT status, COUNT(*) FROM play_requests WHERE request_kind = 'track' GROUP BY status";
                 var counts = new Dictionary<string, long>();
-                while (rows.Read()) counts.Add(rows.GetString(0), rows.GetInt64(1));
+                using (var rows = command.ExecuteReader())
+                    while (rows.Read()) counts.Add(rows.GetString(0), rows.GetInt64(1));
                 Check(counts.Count == 2 && counts["accepted"] == 2 && counts["failed"] == 1,
                     "live controller logs accepted and failed authorized play requests; denied call excluded");
+                command.CommandText = "SELECT status, COUNT(*) FROM play_requests WHERE request_kind = 'playlist' AND track_uri IS NULL GROUP BY status";
+                counts.Clear();
+                using (var rows = command.ExecuteReader())
+                    while (rows.Read()) counts.Add(rows.GetString(0), rows.GetInt64(1));
+                Check(counts.Count == 2 && counts["accepted"] == 4 && counts["not_found"] == 1,
+                    "live controller records playlist launches and failures separately from individual tracks");
             }
             using var cancelled = new CancellationTokenSource();
             cancelled.Cancel();
@@ -650,8 +692,8 @@ internal static class Program
                     break;
                 case "https://api.spotify.com/v1/me/playlists?limit=50&offset=0" when request.Method == HttpMethod.Get:
                     body = PlaylistExists
-                        ? """{"items":[{"id":"1111111111111111111111","name":"Alice","description":"BadWolfAudioBot Discord user: 30","owner":{"id":"owner"}}],"next":null}"""
-                        : """{"items":[],"next":null}""";
+                        ? """{"items":[{"id":"1111111111111111111111","name":"Alice","description":"BadWolfAudioBot Discord user: 30","owner":{"id":"owner"}},{"id":"2222222222222222222222","name":"Bob","description":"BadWolfAudioBot Discord user: 31","owner":{"id":"owner"}},{"id":"3333333333333333333333","name":"Rock Mix","owner":{"id":"public-owner"}}],"next":null}"""
+                        : """{"items":[{"id":"2222222222222222222222","name":"Bob","description":"BadWolfAudioBot Discord user: 31","owner":{"id":"owner"}},{"id":"3333333333333333333333","name":"Rock Mix","owner":{"id":"public-owner"}}],"next":null}""";
                     break;
                 case "https://api.spotify.com/v1/me/playlists" when request.Method == HttpMethod.Post:
                     PlaylistExists = true;
@@ -679,7 +721,11 @@ internal static class Program
                     body = """{"display_name":"Test account","account_id":"account","id":"owner"}""";
                     break;
                 default:
-                    if (request.Method == HttpMethod.Get && url.StartsWith("https://api.spotify.com/v1/search?", StringComparison.Ordinal))
+                    if (request.Method == HttpMethod.Get && url.StartsWith("https://api.spotify.com/v1/search?type=playlist&", StringComparison.Ordinal))
+                    {
+                        body = """{"playlists":{"items":[{"id":"4444444444444444444444","name":"Public Rock","owner":{"id":"public-owner"}}],"next":null}}""";
+                    }
+                    else if (request.Method == HttpMethod.Get && url.StartsWith("https://api.spotify.com/v1/search?", StringComparison.Ordinal))
                     {
                         OnSearch?.Invoke();
                         body = """{"tracks":{"items":[{"uri":"spotify:track:test","name":"Test track","artists":[{"name":"Test artist"}]}]}}""";

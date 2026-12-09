@@ -278,6 +278,129 @@ try
     try { await Change(caller, true); throw new Exception("Missing playlist permission accepted"); }
     catch (SpotifyException ex) { Check(ex.Message.Contains("playlist-modify-private"), "playlist permission failure requests renewed OAuth consent"); }
     Check(handler.Remaining == 0, "playlist requests never use the Liked Songs endpoint");
+
+    Task<SpotifyPlaylist?> Personal(DiscordRequestIdentity user) =>
+        api.ResolvePersonalPlaylistAsync(store, user, () => { }, default);
+    Task<SpotifyPlaylist?> Named(string name) =>
+        api.ResolveNamedPlaylistAsync(name, () => { }, default);
+    void SearchPlaylists(string query, params object?[] rows) =>
+        handler.Add(HttpMethod.Get, root + "search?type=playlist&limit=10&q=" + Uri.EscapeDataString(query),
+            (r,b) => Reply(HttpStatusCode.OK, JsonSerializer.Serialize(new { playlists = new { items = rows, next = (string?)null } })));
+    void PlayContext(string id) =>
+        handler.Add(HttpMethod.Put, root + "me/player/play?device_id=device1", (r,b) =>
+        {
+            using var json = JsonDocument.Parse(b);
+            var body = json.RootElement;
+            Check(body.GetProperty("context_uri").GetString() == "spotify:playlist:" + id &&
+                body.GetProperty("offset").GetProperty("position").GetInt32() == 0 &&
+                body.GetProperty("position_ms").GetInt32() == 0 && !body.TryGetProperty("uris", out _),
+                "play full playlist context from the beginning, not an enumerated list of tracks");
+            return Reply(HttpStatusCode.NoContent);
+        });
+
+    Profile(); ListPage(0, null, Row(p1, "Alice"), Row(p2, "Alice"));
+    var ownPlaylist = await Personal(caller with { DisplayName = "Renamed" });
+    Check(ownPlaylist?.Id == p1, "own playlist playback uses the stable bound user ID after rename");
+    PlayContext(p1); await api.PlayPlaylistAsync(ownPlaylist!, "device1", default);
+    Profile(); ListPage(0, null, Row(p1, "Alice"), Row(p2, "Alice"));
+    var mentionedPlaylist = await Personal(other);
+    Check(mentionedPlaylist?.Id == p2, "mentioned user with identical display name resolves their own binding");
+    PlayContext(p2); await api.PlayPlaylistAsync(mentionedPlaylist!, "device1", default);
+    Profile(); ListPage(0, null, Row(p1, "Alice"), Row(p2, "Alice"));
+    Check(await Personal(caller with { UserId = 999 }) is null,
+        "missing personal playlist never creates a playlist or falls back to another member");
+
+    ListPage(0, "next", Row(p1, "Classic Rock Live"));
+    ListPage(50, null, Row(p4, "Classic Rock", owner: "public-owner"));
+    var followed = await Named("  classic rock  ");
+    Check(followed?.Id == p4 && followed.OwnerId == "public-owner", "exact library name wins over partial match, including followed playlists");
+    PlayContext(p4); await api.PlayPlaylistAsync(followed!, "device1", default);
+
+    ListPage(0, null);
+    SearchPlaylists("Public Rock", null, Row(p3, "Public Rock Live", owner: "public-owner"),
+        Row(p4, "Public Rock", owner: "public-owner"));
+    var publicPlaylist = await Named("Public Rock");
+    Check(publicPlaylist?.Id == p4, "public catalog search ignores null results and prefers an exact name");
+    PlayContext(p4); await api.PlayPlaylistAsync(publicPlaylist!, "device1", default);
+
+    ListPage(0, null, Row(p1, "Rock Mix"), Row(p2, "Rock Mix"));
+    try { await Named("Rock Mix"); throw new Exception("Ambiguous name accepted"); }
+    catch (SpotifyException ex)
+    {
+        Check(ex.Message.Contains("Several matching playlists") &&
+            ex.Message.Contains("https://open.spotify.com/playlist/" + p1) &&
+            ex.Message.Contains("https://open.spotify.com/playlist/" + p2), "ambiguous library name returns exact links instead of guessing");
+    }
+
+    ListPage(0, null);
+    SearchPlaylists("No Match", Row(p4, "Unrelated"));
+    Check(await Named("No Match") is null, "unrelated catalog result is not played");
+
+    string playlistLink = "https://open.spotify.com/intl-it/playlist/" + p3 + "?si=example";
+    Check(SpotifyTrackLink.TryGetPlaylistId(playlistLink, out var fromPlaylistLink) && fromPlaylistLink == p3 &&
+        SpotifyTrackLink.TryGetPlaylistId("spotify:playlist:" + p3, out var fromPlaylistUri) && fromPlaylistUri == p3 &&
+        !SpotifyTrackLink.TryGetPlaylistId("https://open.spotify.com/track/" + p3, out _) &&
+        !SpotifyTrackLink.TryGetPlaylistId("https://open.spotify.com.evil.example/playlist/" + p3, out _),
+        "playlist links/URIs are validated and isolated from track links");
+    handler.Add(HttpMethod.Get, root + "playlists/" + p3, (r,b) =>
+        Reply(HttpStatusCode.OK, JsonSerializer.Serialize(Row(p3, "Linked playlist", owner: "public-owner"))));
+    var linkedPlaylist = await Named(playlistLink);
+    Check(linkedPlaylist?.Id == p3, "direct playlist link resolves exact ID without search");
+    PlayContext(p3); await api.PlayPlaylistAsync(linkedPlaylist!, "device1", default);
+    try
+    {
+        await api.PlayPlaylistAsync(linkedPlaylist! with { TotalItems = 0 }, "device1", default);
+        throw new Exception("Empty playlist accepted");
+    }
+    catch (SpotifyException ex) { Check(ex.Message.Contains("is empty"), "empty playlist is rejected before playback"); }
+    try
+    {
+        await api.PlayPlaylistAsync(linkedPlaylist!, "device1", default,
+            () => throw new SpotifyException("Permission revoked"));
+        throw new Exception("Revoked playlist playback accepted");
+    }
+    catch (SpotifyException ex) { Check(ex.Message.Contains("Permission revoked"), "playlist playback rechecks permission immediately before API write"); }
+    Check(handler.Remaining == 0, "playlist playback never enumerates public playlist contents or modifies playlists");
+
+    // Exercise the migration on a database with the original 0.4.0 development schema.
+    string legacyPath = Path.Combine(musicDirectory, "legacy.db");
+    using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = legacyPath, Pooling = false }.ToString()))
+    {
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            CREATE TABLE play_requests (
+                interaction_id TEXT PRIMARY KEY NOT NULL, requested_at_utc TEXT NOT NULL, completed_at_utc TEXT,
+                guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, user_id TEXT NOT NULL, username TEXT NOT NULL,
+                display_name TEXT NOT NULL, query TEXT NOT NULL, track_uri TEXT, track_name TEXT, artists TEXT, status TEXT NOT NULL
+            );
+            INSERT INTO play_requests(interaction_id, requested_at_utc, guild_id, channel_id, user_id,
+                username, display_name, query, track_uri, status)
+            VALUES ('1','2026-01-01T00:00:00Z','2','3','44','alice','Alice','old song','spotify:track:old','accepted');
+            CREATE TABLE playlist_bindings (
+                spotify_account_id TEXT NOT NULL, discord_user_id TEXT NOT NULL, playlist_id TEXT NOT NULL,
+                PRIMARY KEY (spotify_account_id, discord_user_id), UNIQUE (spotify_account_id, playlist_id)
+            );
+            INSERT INTO playlist_bindings VALUES ('account-A','44','1111111111111111111111');
+            """;
+        cmd.ExecuteNonQuery();
+    }
+    var migrated = new DiscordMusicStore(legacyPath);
+    Check(migrated.BeginRequest(other, "<@44>", "playlist"), "legacy database migrates in place");
+    migrated.CompleteRequest(other.InteractionId, new PlayRequestOutcome { Playlist = ownPlaylist, Status = "accepted" });
+    Check(migrated.GetPlaylistBindings("account-A")[caller.UserKey] == p1, "migration preserves existing playlist bindings");
+    using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = legacyPath, Pooling = false }.ToString()))
+    {
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT request_kind, track_uri, playlist_uri, playlist_name, query FROM play_requests ORDER BY interaction_id";
+        using var rows = cmd.ExecuteReader();
+        Check(rows.Read() && rows.GetString(0) == "track" && rows.GetString(1) == "spotify:track:old" && rows.IsDBNull(2),
+            "legacy track history remains intact and typed");
+        Check(rows.Read() && rows.GetString(0) == "playlist" && rows.IsDBNull(1) &&
+            rows.GetString(2) == "spotify:playlist:" + p1 && rows.GetString(3) == "Alice" &&
+            rows.GetString(4) == "<@44>" && !rows.Read(), "playlist launch history records context URI and original mention, not a fabricated song");
+    }
 }
 finally { if (Directory.Exists(musicDirectory)) Directory.Delete(musicDirectory, true); }
 handler.Add(HttpMethod.Get, "https://api.spotify.com/v1/me/player", (r,b) =>
