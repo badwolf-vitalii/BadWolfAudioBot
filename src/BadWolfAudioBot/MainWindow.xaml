@@ -210,6 +210,22 @@
                                              Margin="0,5,0,0" VerticalAlignment="Center" AutomationProperties.Name="Audio signal level"/>
                             </Grid>
                         </Border>
+                        <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,10,0,0">
+                            <StackPanel>
+                                <TextBlock Text="Streaming quality" Style="{StaticResource FieldLabelStyle}"/>
+                                <ComboBox x:Name="StreamQualityBox" SelectedIndex="2" MinHeight="34"
+                                          AutomationProperties.Name="Streaming buffer profile"
+                                          ToolTip="Choose before starting the relay. Higher buffering tolerates more capture jitter at the cost of latency.">
+                                    <ComboBoxItem Content="Low latency — 100 ms"/>
+                                    <ComboBoxItem Content="Balanced — 250 ms"/>
+                                    <ComboBoxItem Content="Stable — 500 ms (recommended)"/>
+                                    <ComboBoxItem Content="Maximum stability — 1,000 ms"/>
+                                </ComboBox>
+                                <TextBlock Text="Stream diagnostics" FontWeight="SemiBold" Margin="0,9,0,4"/>
+                                <TextBlock x:Name="StreamDiagnosticsText" Text="Start streaming to see audio quality statistics."
+                                           Style="{StaticResource HintStyle}" TextWrapping="Wrap" AutomationProperties.Name="Stream diagnostics"/>
+                            </StackPanel>
+                        </Border>
                         <StackPanel x:Name="LocalMonitorPanel" Margin="0,12,0,0" Visibility="Collapsed">
                             <CheckBox x:Name="LocalMonitorEnabled" Content="Enable local monitoring" Margin="0,0,0,6"
                                       Checked="MonitorSettings_Changed" Unchecked="MonitorSettings_Changed"

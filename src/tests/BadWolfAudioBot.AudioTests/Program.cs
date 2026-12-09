@@ -51,6 +51,7 @@ Check(streamFrame.All(x => x == 0) && BinaryPrimitives.ReadInt16LittleEndian(loc
     "stream mute never changes local monitoring");
 for (int i = 0; i < 10; i++) PcmBuffer.AddCapturedPacket(streamBuffer, monitorBuffer, original);
 Check(streamBuffer.Count == 16 && monitorBuffer.Count == 16, "both branches independently bounded");
+AudioQualityTests.Run();
 await GuardedUdpSocketTests.RunAsync();
 SettingsStoreTests.Run();
 

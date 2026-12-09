@@ -31,14 +31,18 @@ internal static class WasapiCaptureSession
         byte[] packet = new byte[checked(client.BufferSize * PcmBuffer.BlockAlign)];
         WaitHandle[] handles = [stop.WaitHandle, audioReady];
         stop.ThrowIfCancellationRequested();
+        using var priority = new AudioThreadPriority();
+        buffer.SetCapturePriority(priority.Enabled);
+        bool firstPacket = true;
         client.Start();
         try
         {
             ready.TrySetResult();
             while (!stop.IsCancellationRequested)
             {
-                if (WaitHandle.WaitAny(handles, 100) == 0) break;
-                // Poll on timeout too, so no-event endpoint failures are not hidden.
+                if (WaitHandle.WaitAny(handles, 20) == 0) break;
+                // Some loopback sources deliver irregular events. Drain on
+                // a short timeout as well instead of waiting up to 100 ms.
                 while (!stop.IsCancellationRequested && capture.GetNextPacketSize() > 0)
                 {
                     nint data = capture.GetBuffer(out int frames, out var packetFlags);
@@ -50,6 +54,12 @@ internal static class WasapiCaptureSession
                             Array.Clear(packet, 0, bytes);
                         else if (bytes != 0)
                             Marshal.Copy(data, packet, 0, bytes);
+                        // WASAPI can flag the first packet of a new capture
+                        // as discontinuous; it is not an interruption of an
+                        // already-running stream.
+                        if (!firstPacket && (packetFlags & AudioClientBufferFlags.DataDiscontinuity) != 0)
+                            buffer.RecordDiscontinuity();
+                        if (bytes != 0) firstPacket = false;
                         PcmBuffer.AddCapturedPacket(buffer, monitor, packet.AsSpan(0, bytes));
                     }
                     finally { capture.ReleaseBuffer(frames); }

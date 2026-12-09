@@ -7,6 +7,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../BadWolfAudioBot/PcmBuffer.cs" Link="PcmBuffer.cs" />
+    <Compile Include="../../BadWolfAudioBot/StreamPcmReader.cs" Link="StreamPcmReader.cs" />
+    <Compile Include="../../BadWolfAudioBot/AudioFrameTiming.cs" Link="AudioFrameTiming.cs" />
+    <Compile Include="../../BadWolfAudioBot/StreamDiagnostics.cs" Link="StreamDiagnostics.cs" />
     <Compile Include="../../BadWolfAudioBot/NativeVoiceDependencies.cs" Link="NativeVoiceDependencies.cs" />
     <Compile Include="../../BadWolfAudioBot/GuardedUdpSocket.cs" Link="GuardedUdpSocket.cs" />
     <PackageReference Include="Discord.Net.WebSocket" Version="[3.20.2-nightly.20261111.899]" />

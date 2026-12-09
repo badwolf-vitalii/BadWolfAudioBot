@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Discord;
 using Discord.Audio;
 using Discord.WebSocket;
@@ -9,6 +10,9 @@ internal sealed class AudioRelay
     private double volume = 1;
     private double localVolume;
     private double peak;
+    private StreamDiagnostics? diagnostics;
+    internal StreamDiagnostics? Diagnostics => Volatile.Read(ref diagnostics);
+    internal int BufferTargetMs { get; init; } = StreamBufferProfile.DefaultMs;
     public double Volume { set => Volatile.Write(ref volume, Math.Clamp(value, 0, 1)); }
     public double LocalVolume { set => Volatile.Write(ref localVolume, Math.Clamp(value, 0, 1)); }
     public double Peak => Volatile.Read(ref peak);
@@ -23,7 +27,8 @@ internal sealed class AudioRelay
             throw new InvalidOperationException("Choose a different local output device from the captured endpoint.");
         using var session = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var ct = session.Token;
-        var buffer = new PcmBuffer(PcmBuffer.FrameBytes * 15);
+        var buffer = new PcmBuffer(StreamBufferProfile.CapacityMs * PcmBuffer.BytesPerMillisecond);
+        var reader = new StreamPcmReader(buffer, BufferTargetMs);
         var monitorBuffer = localOutput is null ? null : new PcmBuffer(PcmBuffer.FrameBytes * 15);
         Exception? failure = null;
         void Fail(Exception ex)
@@ -31,7 +36,7 @@ internal sealed class AudioRelay
             Interlocked.CompareExchange(ref failure, ex, null);
             try { session.Cancel(); } catch (ObjectDisposedException) { }
         }
-        Task? capture = null, monitor = null;
+        Task? capture = null, monitor = null, diagnosticWorker = null;
         IAudioClient? voice = null;
         var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task OnDisconnected(Exception ex)
@@ -88,32 +93,81 @@ internal sealed class AudioRelay
             }
             int bitrate = Math.Min(96000, channel.Bitrate);
             var activeVoice = voice;
-            // The capture FIFO and 20 ms timer already supply buffering and pacing.
-            // Avoid Discord.Net's independent BufferedWriteStream worker, which can
-            // still be sending after it is disposed.
+            // Our single dedicated sender owns pacing and buffering. Keep the
+            // direct stream and existing guarded UDP shutdown semantics; do
+            // not introduce Discord.Net's independent buffered-send worker.
             using var output = activeVoice.CreateDirectPCMStream(AudioApplication.Music, bitrate: bitrate);
             await activeVoice.SetSpeakingAsync(true);
             ct.ThrowIfCancellationRequested();
-            DiagnosticLog.Write("Voice", "Direct PCM stream started.");
+            DiagnosticLog.Write("Voice", $"Direct PCM stream started. Target={reader.TargetMs} ms; capacity={StreamBufferProfile.CapacityMs} ms; Opus={bitrate / 1000} kbps.");
             connected();
-            await Task.Run(async () =>
+            // Slow process checks and disk writes must never run on the audio
+            // sender. Cancellation/failure is propagated by the same session.
+            diagnosticWorker = Task.Run(async () =>
             {
-                var frame = new byte[PcmBuffer.FrameBytes];
-                await Task.Delay(60, ct);
-                using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(20));
-                int ticks = 0;
-                while (await timer.WaitForNextTickAsync(ct))
+                try
                 {
-                    if (++ticks % 25 == 0 && !source.IsSameWindow())
-                        throw new InvalidOperationException("Selected window or audio process has closed; select it again to resume.");
-                    if (activeVoice.ConnectionState != ConnectionState.Connected)
-                        throw new InvalidOperationException("Discord voice disconnected.");
-                    ct.ThrowIfCancellationRequested();
-                    buffer.Read(frame, PcmBuffer.FrameBytes * 8);
-                    Volatile.Write(ref peak, PcmBuffer.ApplyVolume(frame, Volatile.Read(ref volume)));
-                    await output.WriteAsync(frame, 0, frame.Length, ct);
+                    using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+                    int ticks = 0;
+                    while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+                    {
+                        if (!source.IsSameWindow())
+                            throw new InvalidOperationException("Selected window or audio process has closed; select it again to resume.");
+                        if (++ticks % 20 == 0 && Diagnostics is { } snapshot)
+                            DiagnosticLog.Write("Audio quality", snapshot.ToLogString());
+                    }
                 }
-            }, ct);
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+                catch (Exception ex) { if (!ct.IsCancellationRequested) Fail(ex); }
+            });
+            await Task.Factory.StartNew(() =>
+            {
+                using var priority = new AudioThreadPriority();
+                using var waiter = new AudioFrameWaiter(ct);
+                var frame = new byte[PcmBuffer.FrameBytes];
+                var deadline = new AudioFrameDeadline(Stopwatch.GetTimestamp(), Stopwatch.Frequency / 50);
+                long framesSent = 0, lateFrames = 0, missedPeriods = 0;
+                double maxLateMs = 0, maxSendMs = 0;
+                void Publish()
+                {
+                    var pcm = buffer.Snapshot();
+                    Volatile.Write(ref diagnostics, new StreamDiagnostics(
+                        pcm.Count / (double)PcmBuffer.BytesPerMillisecond, reader.TargetMs, reader.IsBuffering,
+                        reader.Underruns, pcm.DroppedBytes / (double)PcmBuffer.BytesPerMillisecond, pcm.Discontinuities,
+                        lateFrames, missedPeriods, maxLateMs, maxSendMs, activeVoice.UdpLatency, bitrate,
+                        reader.CorrectionPpm, reader.CorrectionSamples, framesSent, reader.BufferingFrames,
+                        pcm.CapturedBytes / (double)PcmBuffer.BytesPerMillisecond, pcm.CaptureMmcss,
+                        priority.Enabled, waiter.HighResolution));
+                }
+
+                try
+                {
+                    Publish();
+                    while (true)
+                    {
+                        waiter.WaitUntil(deadline.Next);
+                        if (activeVoice.ConnectionState != ConnectionState.Connected)
+                            throw new InvalidOperationException("Discord voice disconnected.");
+                        ct.ThrowIfCancellationRequested();
+                        var timing = deadline.Advance(Stopwatch.GetTimestamp());
+                        double lateMs = timing.LateTicks * (1000.0 / Stopwatch.Frequency);
+                        if (lateMs >= 2) lateFrames++;
+                        missedPeriods += timing.MissedPeriods;
+                        maxLateMs = Math.Max(maxLateMs, lateMs);
+                        reader.Fill(frame);
+                        Volatile.Write(ref peak, PcmBuffer.ApplyVolume(frame, Volatile.Read(ref volume)));
+                        long started = Stopwatch.GetTimestamp();
+                        // Await the entire send synchronously on this dedicated
+                        // worker, never on the WPF dispatcher. This keeps MMCSS
+                        // and the monotonic timer on one thread and guarantees
+                        // there are no concurrent writes to the Opus stream.
+                        output.WriteAsync(frame, 0, frame.Length, ct).GetAwaiter().GetResult();
+                        maxSendMs = Math.Max(maxSendMs, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                        if (++framesSent % 10 == 0) Publish();
+                    }
+                }
+                finally { Publish(); }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) { DiagnosticLog.Write("Voice", ex.ToString()); throw; }
@@ -123,6 +177,22 @@ internal sealed class AudioRelay
             Volatile.Write(ref peak, 0);
             if (capture is not null) await capture;
             if (monitor is not null) await monitor;
+            if (diagnosticWorker is not null) await diagnosticWorker;
+            if (Diagnostics is { } final)
+            {
+                // Capture may have finished between the final sender snapshot
+                // and this point. Preserve its final counters.
+                var pcm = buffer.Snapshot();
+                final = final with
+                {
+                    BufferMs = pcm.Count / (double)PcmBuffer.BytesPerMillisecond,
+                    CapturedMs = pcm.CapturedBytes / (double)PcmBuffer.BytesPerMillisecond,
+                    DroppedMs = pcm.DroppedBytes / (double)PcmBuffer.BytesPerMillisecond,
+                    CaptureDiscontinuities = pcm.Discontinuities
+                };
+                Volatile.Write(ref diagnostics, final);
+                DiagnosticLog.Write("Audio quality", "Final: " + final.ToLogString());
+            }
             if (voice is not null)
             {
                 try

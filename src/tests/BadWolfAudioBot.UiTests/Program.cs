@@ -37,7 +37,7 @@ internal static class Program
         const string dummy = "non-secret-ui-smoke-test-token";
         try
         {
-            store.Save(new AppSettings { DarkTheme = true, ProtectedBotToken = SettingsStore.ProtectToken(dummy), VolumePercent = 24, LocalVolumePercent = 17 });
+            store.Save(new AppSettings { DarkTheme = true, ProtectedBotToken = SettingsStore.ProtectToken(dummy), VolumePercent = 24, LocalVolumePercent = 17, StreamBufferMs = 1000 });
             var app = new App();
             app.InitializeComponent();
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -53,6 +53,10 @@ internal static class Program
             var source = Find<ComboBox>(window, "SourceBox");
             var slider = Find<Slider>(window, "VolumeSlider");
             var level = Find<ProgressBar>(window, "LevelBar");
+            var quality = Find<ComboBox>(window, "StreamQualityBox");
+            Check(quality.Items.Count == 4 && quality.SelectedIndex == 3 && quality.IsEnabled &&
+                Find<TextBlock>(window, "StreamDiagnosticsText").Text.Contains("statistics"),
+                "streaming profile and diagnostic panel load with saved preference");
 
             Check(typeof(MainWindow).Assembly.GetName().Version?.ToString(3) == "0.5.1",
                 "application assembly version");
@@ -293,13 +297,17 @@ internal static class Program
             ApplyLayout(window);
             Find<CheckBox>(window, "DiscordCommandsEnabled").IsChecked = true;
             localSlider.Value = 23;
+            quality.SelectedIndex = 1;
             CloseAndPump(window);
+            Check(store.Load().StreamBufferMs == 250, "streaming profile saved on close");
             Check(store.Load().DiscordCommandsEnabled && store.Load().LocalVolumePercent == 23,
                 "persist remote-command permission and local volume");
             Check(store.Load().VolumePercent == 42 && SettingsStore.ReadToken(store.Load()) == dummy &&
                 !store.Load().DarkTheme, "closing saves final volume and preserves token and theme");
 
             var reopened = new MainWindow(store, spotifyStore);
+            Check(Find<ComboBox>(reopened, "StreamQualityBox").SelectedIndex == 1,
+                "restart restores streaming buffer profile");
             Check(Find<CheckBox>(reopened, "DiscordCommandsEnabled").IsChecked == true &&
                 Find<Slider>(reopened, "LocalVolumeSlider").Value == 23,
                 "restart restores remote-command permission and local gain");
