@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+- Preserve Spotify search-box focus, text and selection during background playback-state requests and browser navigation. Keep the editor enabled while preventing playback execution until the controller is ready.
+- Automatically fit the embedded Spotify Web Player to the available viewport. Add manual zoom out/in and Auto fit controls, keep the toolbar accessible and limit expanded API settings height in shorter windows.
+- Add Like and Unlike buttons in a second row of reusable Discord playback controls. They add or remove the actual current track from the requesting member's personal Spotify playlist without changing playback, reusing existing permission, device and session checks.
+- Extend WPF and WebView2 regression coverage for focus, viewport fitting, manual zoom, navigation and personal playlist button actions.
+
 ## 0.5.0
 
 - Store authorized Discord track and playlist playback requests in a local SQLite database at `%LOCALAPPDATA%/BadWolfAudioBot/music.db`, with caller/server/channel identity, UTC timestamps, original query, resolved media and outcome. Preserve existing history and playlist bindings through schema migration.
