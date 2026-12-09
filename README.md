@@ -2,7 +2,7 @@
 
 # BadWolfAudioBot
 
-**Version 0.5.1** · Windows x64 · .NET 8 / Visual Studio 2022
+**Version 0.6.0** · Windows x64 · .NET 8 / Visual Studio 2022
 
 A Windows desktop application and Discord bot that streams real-time audio from selected playback devices or applications to Discord voice channels.
 
@@ -12,7 +12,7 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 - Output device: capture an active playback endpoint, including headphones and speakers. All audio on it can be shared, including notifications and calls; avoid feedback.
 - Modern WPF interface with light and dark themes, a compact header, a custom Windows application icon, a connection/streaming indicator, and always-visible start/stop controls. Theme, streaming and local-monitor volumes (including mute), selected Discord server/channel, selected capture mode and endpoint IDs, and the optional Discord command permission are remembered between normal application restarts.
 - Bot token is remembered after a successful connection using Windows DPAPI (current-user scope), not plaintext. Use **Forget token** while disconnected to remove the locally saved credential.
-- 48 kHz stereo PCM with bounded buffering, silence on underrun and Opus transmission.
+- 48 kHz stereo PCM and Opus transmission, with a bounded 2-second capture FIFO, selectable prebuffering, clock-drift compensation, short fades on recovery and a dedicated paced sender.
 - Optional Discord slash commands for Spotify playback, direct track links, personal and public playlists, shuffle, repeat, current-track progress and relay volume; live track nickname and Listening activity during streaming.
 - Interactive playlist selection with Spotify previews, reusable playback buttons in private Discord replies, and transport/mode actions in the bot's Apps context menu.
 - Local SQLite history of authorized Discord play requests and persistent per-user Spotify playlist bindings.
@@ -53,11 +53,26 @@ If this fails, inspect the restore output and verify access to `https://api.nuge
 
 If restoring after an update, reload the solution and rebuild so the patched Discord.Net WebSocket and DAVE assemblies are both used. A repeated `Welcome message lists unrecognized user ID` followed by voice close code 4021 indicates the known upstream MLS validation bug, not missing bot permissions. The log now records the loaded managed Discord.Net assembly versions at login.
 
+### Streaming quality and audio diagnostics
+
+Before starting a stream, select **Streaming quality** on the Audio relay tab:
+
+| Profile | Target captured audio |
+| --- | ---: |
+| Low latency | 100 ms |
+| Balanced | 250 ms |
+| Stable (default) | 500 ms |
+| Maximum stability | 1,000 ms |
+
+The profile is remembered on normal close. Stop streaming before changing it. Existing installations without a saved profile use Stable (500 ms). Start with this profile and prefer a wired Ethernet connection where available; increasing the PCM buffer cannot repair packet loss or jitter after the audio leaves the sender. The target adds buffering latency, not a change to the Opus bitrate. The sender waits for the selected amount of actual PCM while sending silence, keeps 20 ms stereo packets at 48 kHz, gently compensates capture-clock drift (bounded to approximately ±0.52%), and re-buffers with short fades on underrun. The FIFO is capped at 2 seconds; if buffered audio exceeds the target by more than 250 ms, the relay discards excess old audio and blends the transition rather than allowing latency to grow. The local monitoring branch remains independently buffered and does not inherit the selected stream latency. MMCSS and high-resolution timing are best effort; the diagnostic panel reports availability.
+
+**Stream diagnostics** reports the current buffer, underrun events, dropped PCM duration, WASAPI discontinuities, late sender frames, estimated missed periods, maximum scheduler delay and send time, clock correction, Opus bitrate and Discord UDP round-trip latency. Counters are cumulative for the current session; the final snapshot remains visible after stopping. Playback pauses or missing source audio can legitimately trigger buffering, so an underrun alone does not establish a network fault. UDP diagnostics independently count successful local RTP sends, sequence/timestamp discontinuities, local send interval variation and gaps, incoming RTP and RTCP-like packet headers, unknown datagram sizes, legacy keepalive echoes and best-effort UDP diagnostic ping replies. The additional 8-byte ping uses the community-documented Discord UDP ping format and runs at most once every five seconds, on the existing keepalive path after audio starts, only when legacy echoes are unavailable. Existing keepalives, DAVE encryption and UDP shutdown semantics are retained. The diagnostic ping is optional; unsupported or unanswered probes are not treated as voice failures. RTT is shown as n/a until an actual measurement is available and after it becomes stale. Voice WebSocket RTT and UDP RTT variation are separate from local send jitter. Local sends and probe timeouts do not measure media delivery or listener-side loss/jitter. RTCP report bodies can be encrypted; their loss/jitter fields are not decoded. Repeated bare incoming Malformed Frame debug messages are aggregated (first, then every 100th); exceptions and warnings remain intact. The pinned Discord.Net Opus encoder sets an expected packet-loss hint of 30% but does not enable inband FEC; the music codec and hint are unchanged, and the hint is not a measured loss rate. No raw datagrams, keys or audio are logged by this diagnostic. The existing `voice.log` records a snapshot approximately every ten seconds and a final summary; no per-frame disk writes or audio recordings are made. If glitches persist, compare Stable and Maximum stability using the same source, and review the statistics alongside the timestamps of the audible glitches. A clean sender log does not rule out downstream network or listener-side issues.
+
 If a voice connection fails or disconnects, check the local diagnostic log at `%LOCALAPPDATA%/BadWolfAudioBot/Logs/voice.log` (with one rotated backup). It records connection and voice errors, not audio or the bot token. Review it before sharing because it may contain channel/server IDs and network addresses.
 
 ## Tests
 
-Run the PCM buffer, UDP lifecycle and settings smoke tests (uses localhost only, no Discord credentials; DPAPI tests run on Windows):
+Run the PCM buffer, streaming recovery/drift/pacing, UDP lifecycle, packet diagnostics and settings smoke tests (uses localhost only, no Discord credentials; DPAPI tests run on Windows):
 
     dotnet run --project src/tests/BadWolfAudioBot.AudioTests -c Release
 
@@ -75,7 +90,7 @@ On Windows x64, also verify that all three native libraries actually load and ex
     dotnet build src/BadWolfAudioBot.sln -c Release
     dotnet run --project src/tests/BadWolfAudioBot.AudioTests -c Release -- --voice-native-dir src/BadWolfAudioBot/bin/Release/net8.0-windows/win-x64
 
-The outgoing PCM stream is paced by the app; the UDP transport drains in-flight sends before shutdown. Manual Windows smoke tests: verify application isolation, device audio, silence, volume, stopping, closing a source window, disconnecting the bot, unplugging a device and sustained audio playback.
+The outgoing PCM stream is paced by a dedicated worker with monotonic 20 ms deadlines, a Windows high-resolution waitable timer (normal cancellable wait fallback), and best-effort MMCSS audio thread registration. The UDP transport drains in-flight sends before shutdown. Manual Windows smoke tests: verify application isolation, device audio, silence, volume, stopping, closing a source window, disconnecting the bot, unplugging a device and sustained audio playback.
 
 End-to-end testing with a real bot and an authorized Spotify account is still required to verify live voice interoperability, nickname permissions, activity and playback commands. The automated tests use local or mocked services.
 

@@ -19,10 +19,12 @@ public partial class MainWindow : Window
     private AppSettings settings = new();
     private bool darkTheme;
     private DiscordSocketClient? client;
+    private VoiceUdpMonitor? voiceUdpMonitor;
     private DiscordPlaybackCommands? playbackCommands;
     private readonly Dictionary<ulong, DiscordNowPlaying> nowPlayingSessions = new();
     private CancellationTokenSource? streamStop;
     private AudioRelay? relay;
+    private StreamDiagnostics? lastDiagnostics;
     private readonly CancellationTokenSource shutdown = new();
     private readonly DispatcherTimer meter = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private Task operation = Task.CompletedTask;
@@ -45,7 +47,15 @@ public partial class MainWindow : Window
         InitializeComponent();
         MainTabs.ApplyTemplate();
         VersionText.Text = "v" + typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
-        meter.Tick += (_, _) => LevelBar.Value = relay?.Peak ?? 0;
+        meter.Tick += (_, _) =>
+        {
+            LevelBar.Value = relay?.Peak ?? 0;
+            if (relay?.Diagnostics is { } snapshot && !ReferenceEquals(snapshot, lastDiagnostics))
+            {
+                lastDiagnostics = snapshot;
+                StreamDiagnosticsText.Text = snapshot.ToDisplayString();
+            }
+        };
         LoadPreferences();
         spotifyPanel = spotifyPanelOverride ?? new Spotify.SpotifyPanel(spotifyStore ?? new Spotify.SettingsStore());
         SpotifyHost.Content = spotifyPanel;
@@ -75,6 +85,10 @@ public partial class MainWindow : Window
         ApplyTheme(settings.DarkTheme);
         VolumeSlider.Value = settings.VolumePercent;
         VolumeText.Text = $"{VolumeSlider.Value:0}%";
+        StreamQualityBox.SelectedIndex = settings.StreamBufferMs switch
+        {
+            100 => 0, 250 => 1, 1000 => 3, _ => 2
+        };
         preferredServerId = settings.DiscordServerId;
         preferredChannelId = settings.DiscordVoiceChannelId;
         DiscordCommandsEnabled.IsChecked = settings.DiscordCommandsEnabled;
@@ -228,6 +242,7 @@ public partial class MainWindow : Window
         TokenBox.IsEnabled = ForgetTokenButton.IsEnabled = idle && !connected;
         ServerBox.IsEnabled = ChannelBox.IsEnabled = RefreshChannelsButton.IsEnabled = idle && connected;
         DeviceMode.IsEnabled = SourceBox.IsEnabled = RefreshSourcesButton.IsEnabled = idle;
+        StreamQualityBox.IsEnabled = idle;
         WindowMode.IsEnabled = TestWindowAudioButton.IsEnabled = idle && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348);
         StartButton.IsEnabled = idle && connected && client!.ConnectionState == ConnectionState.Connected;
         StopButton.IsEnabled = streamStop is { IsCancellationRequested: false } && !closing;
@@ -261,14 +276,17 @@ public partial class MainWindow : Window
             DiagnosticLog.Write("Discord.Net", $"Native libdave SHA256: {Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.IO.File.ReadAllBytes(System.IO.Path.Combine(AppContext.BaseDirectory, "libdave.dll"))))}");
             DiagnosticLog.Write("Discord.Net", $"WebSocket: {typeof(DiscordSocketClient).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion}; DAVE: {typeof(Discord.LibDave.Dave).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion}");
             StatusText.Text = "Connecting to Discord…";
+            var networkMonitor = new VoiceUdpMonitor();
+            var malformedFrames = new MalformedFrameLogLimiter();
             var socket = new DiscordSocketClient(new DiscordSocketConfig
             {
                 GatewayIntents = GatewayIntents.Guilds | GatewayIntents.GuildVoiceStates,
                 ConnectionTimeout = 30000,
                 LogLevel = LogSeverity.Debug,
-                UdpSocketProvider = () => new GuardedUdpSocket()
+                UdpSocketProvider = networkMonitor.CreateSocket
             });
             client = socket;
+            voiceUdpMonitor = networkMonitor;
             playbackCommands = new DiscordPlaybackCommands(socket, (interaction, request) =>
                 Dispatcher.InvokeAsync(new Func<Task<ChatPlaybackReply>>(() =>
                     ExecuteDiscordPlaybackAsync(socket, interaction, request))).Task.Unwrap());
@@ -278,7 +296,10 @@ public partial class MainWindow : Window
                     entry.Source.StartsWith("Dave", StringComparison.OrdinalIgnoreCase) ||
                     entry.Severity <= LogSeverity.Warning)
                 {
-                    DiagnosticLog.Write(entry.Source, $"{entry.Severity}: {entry.Message}\n{entry.Exception}", token);
+                    string? message = malformedFrames.Summarize(entry.Source, entry.Message ?? "",
+                        entry.Severity == LogSeverity.Debug, entry.Exception is not null);
+                    if (message is not null)
+                        DiagnosticLog.Write(entry.Source, $"{entry.Severity}: {message}\n{entry.Exception}", token);
                 }
                 return Task.CompletedTask;
             };
@@ -672,6 +693,11 @@ public partial class MainWindow : Window
         }
     }
 
+    private int SelectedStreamBufferMs => StreamQualityBox.SelectedIndex switch
+    {
+        0 => 100, 1 => 250, 3 => 1000, _ => StreamBufferProfile.DefaultMs
+    };
+
     private async Task StreamAsync(AudioSource source, SocketVoiceChannel channel, AudioSource? localOutput)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
@@ -679,8 +705,12 @@ public partial class MainWindow : Window
         var activeRelay = relay = new AudioRelay
         {
             Volume = VolumeSlider.Value / 100,
-            LocalVolume = LocalVolumeSlider.Value / 100
+            LocalVolume = LocalVolumeSlider.Value / 100,
+            BufferTargetMs = SelectedStreamBufferMs,
+            NetworkMonitor = voiceUdpMonitor
         };
+        lastDiagnostics = null;
+        StreamDiagnosticsText.Text = "Waiting for audio capture…";
         LocalMonitorStatus.Text = localOutput is null ? "" : "Starting local monitor…";
         activeChannelId = channel.Id;
         UpdateControls();
@@ -729,6 +759,12 @@ public partial class MainWindow : Window
             relay = null;
             streamStop = null;
             LevelBar.Value = 0;
+            if (activeRelay.Diagnostics is { } snapshot)
+            {
+                lastDiagnostics = snapshot;
+                StreamDiagnosticsText.Text = "Last session · " + snapshot.ToDisplayString();
+            }
+            else StreamDiagnosticsText.Text = "No audio statistics available.";
             LocalMonitorStatus.Text = localOutput is null ? "" : "Local monitoring stopped.";
             UpdateControls();
         }
@@ -756,6 +792,7 @@ public partial class MainWindow : Window
         {
             VolumePercent = VolumeSlider.Value,
             LocalVolumePercent = LocalVolumeSlider.Value,
+            StreamBufferMs = SelectedStreamBufferMs,
             DeviceCaptureMode = DeviceMode.IsChecked == true,
             CaptureDeviceId = preferredCaptureDeviceId,
             LocalMonitorEnabled = LocalMonitorEnabled.IsChecked == true,

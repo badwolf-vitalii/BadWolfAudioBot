@@ -7,9 +7,12 @@ internal sealed class PcmBuffer
 {
     public const int BlockAlign = 4;
     public const int FrameBytes = 3840; // 48 kHz * 20 ms * 4 bytes
+    public const int BytesPerMillisecond = 192;
     private readonly byte[] data;
     private readonly object gate = new();
     private int head, count;
+    private long capturedBytes, droppedBytes, discontinuities;
+    private bool captureMmcss;
 
     public PcmBuffer(int capacity)
     {
@@ -19,6 +22,65 @@ internal sealed class PcmBuffer
     }
 
     public int Count { get { lock (gate) return count; } }
+    internal int Capacity => data.Length;
+
+    internal readonly record struct Statistics(int Count, long CapturedBytes, long DroppedBytes,
+        long Discontinuities, bool CaptureMmcss);
+
+    internal Statistics Snapshot()
+    {
+        lock (gate) return new(count, capturedBytes, droppedBytes, discontinuities, captureMmcss);
+    }
+
+    internal void RecordDiscontinuity()
+    {
+        lock (gate) discontinuities++;
+    }
+
+    internal void SetCapturePriority(bool enabled)
+    {
+        lock (gate) captureMmcss = enabled;
+    }
+
+    private void Drop(int length)
+    {
+        head = (head + length) % data.Length;
+        count -= length;
+        droppedBytes += length;
+    }
+
+    // Only the stream reader trims for excess latency. Local monitoring
+    // retains its existing independent FIFO/read policy.
+    internal void TrimTo(int bytes)
+    {
+        if (bytes < 0 || bytes % BlockAlign != 0) throw new ArgumentOutOfRangeException(nameof(bytes));
+        lock (gate) Drop(Math.Max(0, count - bytes));
+    }
+
+    // Copy an exact block, optionally including one lookahead sample frame
+    // that remains in the FIFO for continuous interpolation on the next read.
+    // Failed reads never consume samples.
+    internal bool TryReadExact(Span<byte> destination, int consumeBytes)
+    {
+        if (consumeBytes <= 0 || consumeBytes > destination.Length ||
+            consumeBytes % BlockAlign != 0 || destination.Length % BlockAlign != 0)
+            throw new ArgumentException("Invalid PCM read.");
+        lock (gate)
+        {
+            if (count < destination.Length) return false;
+            CopyFromHead(destination);
+            head = (head + consumeBytes) % data.Length;
+            count -= consumeBytes;
+            return true;
+        }
+    }
+
+    private void CopyFromHead(Span<byte> destination)
+    {
+        int first = Math.Min(destination.Length, data.Length - head);
+        data.AsSpan(head, first).CopyTo(destination);
+        data.AsSpan(0, destination.Length - first).CopyTo(destination[first..]);
+    }
 
     public void Add(ReadOnlySpan<byte> input)
     {
@@ -26,16 +88,17 @@ internal sealed class PcmBuffer
             throw new ArgumentException("Unaligned PCM packet.", nameof(input));
         lock (gate)
         {
+            capturedBytes += input.Length;
             if (input.Length >= data.Length)
             {
+                droppedBytes += (long)count + input.Length - data.Length;
                 input[^data.Length..].CopyTo(data);
                 head = 0;
                 count = data.Length;
                 return;
             }
             int drop = Math.Max(0, count + input.Length - data.Length);
-            head = (head + drop) % data.Length;
-            count -= drop;
+            Drop(drop);
             int tail = (head + count) % data.Length;
             int first = Math.Min(input.Length, data.Length - tail);
             input[..first].CopyTo(data.AsSpan(tail));
@@ -53,12 +116,9 @@ internal sealed class PcmBuffer
         lock (gate)
         {
             int drop = Math.Max(0, count - maxBacklog);
-            head = (head + drop) % data.Length;
-            count -= drop;
+            Drop(drop);
             int length = Math.Min(count, destination.Length);
-            int first = Math.Min(length, data.Length - head);
-            data.AsSpan(head, first).CopyTo(destination);
-            data.AsSpan(0, length - first).CopyTo(destination[first..]);
+            CopyFromHead(destination[..length]);
             head = (head + length) % data.Length;
             count -= length;
             return length;

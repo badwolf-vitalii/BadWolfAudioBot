@@ -11,6 +11,7 @@ internal sealed record AppSettings
     public bool DarkTheme { get; init; }
     public double VolumePercent { get; init; } = 100;
     public double LocalVolumePercent { get; init; } = 0;
+    public int StreamBufferMs { get; init; } = StreamBufferProfile.DefaultMs;
     public bool DeviceCaptureMode { get; init; }
     public string? CaptureDeviceId { get; init; }
     public bool LocalMonitorEnabled { get; init; }
@@ -43,7 +44,8 @@ internal sealed class SettingsStore
             VolumePercent = double.IsFinite(settings.VolumePercent)
                 ? Math.Clamp(settings.VolumePercent, 0, 100) : 100,
             LocalVolumePercent = double.IsFinite(settings.LocalVolumePercent)
-                ? Math.Clamp(settings.LocalVolumePercent, 0, 100) : 0
+                ? Math.Clamp(settings.LocalVolumePercent, 0, 100) : 0,
+            StreamBufferMs = StreamBufferProfile.Normalize(settings.StreamBufferMs)
         };
     }
 

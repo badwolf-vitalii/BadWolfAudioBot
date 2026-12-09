@@ -17,6 +17,14 @@ internal static class SettingsStoreTests
             Directory.CreateDirectory(directory);
             File.WriteAllText(path, """{"DarkTheme":true}""");
             Check(store.Load().VolumePercent == 100, "legacy settings keep default volume");
+            Check(store.Load().StreamBufferMs == 500, "legacy settings default to stable streaming");
+            foreach (int profile in new[] { 100, 250, 500, 1000 })
+            {
+                store.Save(store.Load() with { StreamBufferMs = profile });
+                Check(store.Load().StreamBufferMs == profile, "stream buffer profile round-trips: " + profile);
+            }
+            store.Save(store.Load() with { StreamBufferMs = -1 });
+            Check(store.Load().StreamBufferMs == 500, "invalid streaming profile falls back to stable");
             store.Save(new AppSettings { VolumePercent = -5 });
             Check(store.Load().VolumePercent == 0, "negative volume clamped");
             store.Save(new AppSettings { VolumePercent = 120 });

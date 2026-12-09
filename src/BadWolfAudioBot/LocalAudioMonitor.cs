@@ -36,6 +36,7 @@ internal static class LocalAudioMonitor
         _ = render.GetBuffer(capacity);
         render.ReleaseBuffer(capacity, AudioClientBufferFlags.Silent);
         stop.ThrowIfCancellationRequested();
+        using var priority = new AudioThreadPriority();
         client.Start();
         try
         {
