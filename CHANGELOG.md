@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.1
+
+- Make the Discord `/play` song argument optional. Without a song, resume the current Spotify playback context; with a title, artist, track link or URI, retain the existing search or exact-track playback behavior.
+- Retire the redundant `/resume` slash command and remove it automatically during command registration in the selected guild, without removing unrelated commands.
+- Preserve playback controls, context-menu actions, selected-device and active voice-channel authorization checks. Resume-only `/play` calls do not create new track-request history entries.
+- Update command documentation, the desktop command status, and regression tests for optional arguments, command retirement, playback resumption and authorization.
+
+### Upgrade notes
+- Reconnect the bot to refresh the selected guild's slash commands. Use `/play` without arguments instead of `/resume`.
+- No additional Spotify authorization or database migration is required.
+
 ## 0.6.0
 
 ### Audio streaming stability
