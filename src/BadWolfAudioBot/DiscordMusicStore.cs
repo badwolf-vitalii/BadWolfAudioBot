@@ -18,6 +18,7 @@ internal sealed class PlayRequestOutcome
     internal string Status { get; set; } = "rejected";
     internal SpotifyTrack? Track { get; set; }
     internal SpotifyPlaylist? Playlist { get; set; }
+    internal string? CollectionName { get; set; }
 }
 
 internal sealed class DiscordMusicStore(string? databasePath = null)
@@ -142,7 +143,7 @@ internal sealed class DiscordMusicStore(string? databasePath = null)
         command.Parameters.AddWithValue("$artists", (object?)outcome.Track?.Artists ?? DBNull.Value);
         command.Parameters.AddWithValue("$status", outcome.Status);
         command.Parameters.AddWithValue("$playlistUri", (object?)outcome.Playlist?.Uri ?? DBNull.Value);
-        command.Parameters.AddWithValue("$playlistName", (object?)outcome.Playlist?.Name ?? DBNull.Value);
+        command.Parameters.AddWithValue("$playlistName", (object?)(outcome.Playlist?.Name ?? outcome.CollectionName) ?? DBNull.Value);
         command.ExecuteNonQuery();
     }
 

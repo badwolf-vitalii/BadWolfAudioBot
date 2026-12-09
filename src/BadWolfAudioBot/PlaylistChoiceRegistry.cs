@@ -74,7 +74,7 @@ internal sealed class PlaylistChoiceRegistry
             }
             if (entry.UserId != userId || entry.GuildId != guildId)
             {
-                error = "Only the user who requested these playlists can select one.";
+                error = "Only the user who requested these results can select one.";
                 return false;
             }
             if (fields[2] != "cancel")

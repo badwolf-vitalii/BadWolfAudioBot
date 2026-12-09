@@ -809,6 +809,30 @@ public partial class SpotifyPanel : UserControl
                             throw new SpotifyException("This playlist selection has expired. Run /playlist again.");
                     }
                     CheckPlaylistAccess();
+                    if (request.Selection is null && SpotifyApi.IsLikedSongsName(request.PlaylistName))
+                    {
+                        StatusText.Text = "Loading Liked Songs…";
+                        if (outcome is not null) outcome.CollectionName = "Liked Songs";
+                        var tracks = await current.ReadLikedSongsAsync(CheckPlaylistAccess, ct);
+                        CheckPlaylistAccess();
+                        if (tracks.Count == 0)
+                        {
+                            if (outcome is not null) outcome.Status = "not_found";
+                            result = "Liked Songs contains no playable tracks.";
+                        }
+                        else
+                        {
+                            device = await ExecuteDeviceCommandAsync(current, device, generation,
+                                (target, token) => current.PlayLikedSongsAsync(tracks, target.Id, token, CheckPlaylistAccess), ct, allowed);
+                            if (outcome is not null) outcome.Status = "accepted";
+                            EnsureDeviceGeneration(generation);
+                            TrackText.Text = "Liked Songs";
+                            TrackStatus.Text = "Liked Songs playback requested on " + device.Name + ".";
+                            result = $"Playback requested: Liked Songs ({tracks.Count} playable tracks).";
+                        }
+                        StatusText.Text = result;
+                        return;
+                    }
                     var member = playlistOwner ?? identity!;
                     StatusText.Text = "Resolving Spotify playlist…";
                     SpotifyPlaylist? playlist;
@@ -833,9 +857,9 @@ public partial class SpotifyPanel : UserControl
                             !browserNavigating && deviceGeneration == generation &&
                             (DeviceBox.SelectedItem as SpotifyDevice)?.Id == selectedDeviceId);
                         if (outcome is not null) outcome.Status = "rejected";
-                        result = ex.Message.Replace("Use /playlist name: with a Spotify playlist link:",
-                            "Select a playlist using the buttons below (or use its Spotify link):");
-                        StatusText.Text = "Several matching playlists found. Awaiting selection in Discord.";
+                        result = ex.Message.Replace("Use /playlist name: with an exact Spotify link:",
+                            "Select a playlist or album using the buttons below (or use its Spotify link):");
+                        StatusText.Text = "Several matching results found. Awaiting selection in Discord.";
                         return;
                     }
                     if (outcome is not null) outcome.Playlist = playlist;
@@ -843,7 +867,7 @@ public partial class SpotifyPanel : UserControl
                     if (playlist is null)
                     {
                         if (outcome is not null) outcome.Status = "not_found";
-                        result = request.PlaylistName is not null ? "No matching Spotify playlist found." :
+                        result = request.PlaylistName is not null ? "No matching Spotify playlist or album found." :
                             $"No playlist exists for '{member.DisplayName}'. Use /like to create your own playlist.";
                     }
                     else
@@ -857,14 +881,16 @@ public partial class SpotifyPanel : UserControl
                                 }
                                 catch (SpotifyException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Forbidden)
                                 {
-                                    throw new SpotifyException($"Found playlist '{playlist.Name}', but playback was denied. {ex.Message}", ex.StatusCode);
+                                    throw new SpotifyException($"Found {playlist.ContextType} '{playlist.Name}', but playback was denied. {ex.Message}", ex.StatusCode);
                                 }
                                 if (outcome is not null) outcome.Status = "accepted";
                             }, ct, allowed);
                         EnsureDeviceGeneration(generation);
                         TrackText.Text = playlist.Name;
-                        TrackStatus.Text = "Playlist playback requested on " + device.Name + ".";
-                        result = $"Playback requested: playlist '{playlist.Name}' — {playlist.Link}";
+                        TrackStatus.Text = $"{playlist.ContextType} playback requested on {device.Name}.";
+                        result = $"Playback requested: {playlist.ContextType} '{playlist.Name}'" +
+                            (playlist.Kind == SpotifyContextKind.Album && !string.IsNullOrWhiteSpace(playlist.OwnerName)
+                                ? $" — {playlist.OwnerName}" : "") + $" — {playlist.Link}";
                     }
                     StatusText.Text = result;
                 }

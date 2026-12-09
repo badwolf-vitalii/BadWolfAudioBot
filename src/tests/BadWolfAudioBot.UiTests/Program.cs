@@ -58,7 +58,7 @@ internal static class Program
                 Find<TextBlock>(window, "StreamDiagnosticsText").Text.Contains("statistics"),
                 "streaming profile and diagnostic panel load with saved preference");
 
-            Check(typeof(MainWindow).Assembly.GetName().Version?.ToString(3) == "0.6.1",
+            Check(typeof(MainWindow).Assembly.GetName().Version?.ToString(3) == "0.7.0",
                 "application assembly version");
             Check(window.Icon is BitmapSource { PixelWidth: >= 16, PixelHeight: >= 16 },
                 "custom WPF window icon loaded");
@@ -155,7 +155,7 @@ internal static class Program
             LayoutAt(1000);
             Check(ReferenceEquals(start.Parent, streamControls) && ReferenceEquals(stop.Parent, streamControls),
                 "streaming controls belong to the common header");
-            Check(header.ActualHeight <= 48 && version.Text == "v0.6.1", "single compact header row at normal width");
+            Check(header.ActualHeight <= 48 && version.Text == "v0.7.0", "single compact header row at normal width");
             CheckHeaderBounds();
             LayoutAt(580);
             Check(headerTabs.ActualWidth >= 192 && header.ActualHeight > 48 &&
@@ -188,8 +188,16 @@ internal static class Program
             Check(ColorOf(Find<CheckBox>(window, "LocalMonitorEnabled").Foreground) == Color.FromRgb(0xE8, 0xED, 0xF6),
                 "monitor checkbox follows dark theme");
             var tabs = Find<TabControl>(window, "MainTabs");
-            Check(tabs.Items.Count == 2 && ((TabItem)tabs.Items[0]).Header.Equals("Audio relay")
-                && ((TabItem)tabs.Items[1]).Header.Equals("Spotify"), "one window with exactly two tabs");
+            Check(tabs.Items.Count == 3 && ((TabItem)tabs.Items[0]).Header.Equals("Audio relay")
+                && ((TabItem)tabs.Items[1]).Header.Equals("Spotify") && ((TabItem)tabs.Items[2]).Header.Equals("Telegram"), "one window with three tabs");
+            tabs.SelectedIndex = 2;
+            ApplyLayout(window);
+            Check(Find<ContentPresenter>(window, "TelegramContent").Visibility == Visibility.Visible &&
+                Find<ContentPresenter>(window, "SpotifyContent").Visibility == Visibility.Hidden &&
+                Find<ContentPresenter>(window, "AudioContent").Visibility == Visibility.Hidden &&
+                Find<Button>(window, "TelegramStartButton").IsEnabled && !Find<Button>(window, "TelegramStopButton").IsEnabled &&
+                Find<PasswordBox>(window, "TelegramTokenBox").Password.Length == 0,
+                "Telegram tab is independently available and disabled by default");
             var host = Find<ContentControl>(window, "SpotifyHost");
             var spotify = host.Content as BadWolfAudioBot.Spotify.SpotifyPanel
                 ?? throw new Exception("Spotify tab does not contain its controller");
@@ -913,6 +921,15 @@ internal static class Program
             Check(Execute(ChatPlaybackAction.Playlist, playlistName: "Public Rock").Contains("playlist 'Public Rock'") &&
                 handler.LastBody.Contains("spotify:playlist:4444444444444444444444"),
                 "remote playlist searches Spotify catalog when the name is absent from the library");
+            int searchesBeforeLiked = handler.PlaylistSearches;
+            Check(Execute(ChatPlaybackAction.Playlist, playlistName: "lIkEd SoNgS").Contains("Liked Songs (2 playable tracks)") &&
+                handler.LastWrite == "play" && handler.LastBody.Contains("spotify:track:0123456789ABCDEFGHIJKL") &&
+                handler.LastBody.Contains("spotify:track:0123456789ABCDEFGHIJKM") &&
+                !handler.LastBody.Contains("context_uri") && handler.PlaylistSearches == searchesBeforeLiked,
+                "remote Liked Songs command reads account library instead of searching playlists");
+            Check(Execute(ChatPlaybackAction.Playlist, playlistName: "The Wall").Contains("album 'The Wall'") &&
+                handler.LastBody.Contains("spotify:album:7777777777777777777777"),
+                "remote playlist command resolves and plays an album as a full native context");
             using var choiceSession = new CancellationTokenSource();
             int beforeChoice = handler.Writes;
             string choicesText = Execute(ChatPlaybackAction.Playlist, playlistName: "Ambiguous Mix", token: choiceSession.Token);
@@ -921,7 +938,8 @@ internal static class Program
                 choicesText.Contains("1. Ambiguous Mix") &&
                 choicesText.Contains("2. Ambiguous Mix") &&
                 choicesText.Contains("https://open.spotify.com/playlist/5555555555555555555555") &&
-                choicesText.Contains("https://open.spotify.com/playlist/6666666666666666666666") &&
+                choicesText.Contains("https://open.spotify.com/album/6666666666666666666666") &&
+                choicesText.Contains("[album]") && choicesText.Contains("Pink Floyd") &&
                 handler.Writes == beforeChoice, "ambiguous result preserves links and returns structured choices without starting playback");
             int searchesBeforeClick = handler.PlaylistSearches;
             var registry = new PlaylistChoiceRegistry();
@@ -929,8 +947,8 @@ internal static class Program
             Check(registry.TryTake(PlaylistChoiceRegistry.ButtonId(choiceKey, 1), 30, 10, out var chosen, out _) &&
                 chosen is not null, "select second search result");
             Check(Execute(ChatPlaybackAction.Playlist, playlistName: chosen!.Playlist.Link, selection: chosen,
-                    token: choiceSession.Token).Contains("playlist 'Ambiguous Mix'") &&
-                handler.LastBody.Contains("spotify:playlist:6666666666666666666666") &&
+                    token: choiceSession.Token).Contains("album 'Ambiguous Mix'") &&
+                handler.LastBody.Contains("spotify:album:6666666666666666666666") &&
                 handler.Writes == beforeChoice + 1 && handler.PlaylistSearches == searchesBeforeClick,
                 "button plays selected full context without another catalog or metadata request");
             var deniedChoice = new PlaylistSelection(offer!.Candidates[0], offer.IsCurrent);
@@ -992,7 +1010,7 @@ internal static class Program
                 counts.Clear();
                 using (var rows = command.ExecuteReader())
                     while (rows.Read()) counts.Add(rows.GetString(0), rows.GetInt64(1));
-                Check(counts.Count == 3 && counts["accepted"] == 5 && counts["not_found"] == 1 && counts["rejected"] == 1,
+                Check(counts.Count == 3 && counts["accepted"] == 7 && counts["not_found"] == 1 && counts["rejected"] == 1,
                     "live controller records playlist launches and failures separately from individual tracks");
             }
             using var cancelled = new CancellationTokenSource();
@@ -1076,6 +1094,9 @@ internal static class Program
                 case "https://api.spotify.com/v1/tracks/0123456789ABCDEFGHIJKL" when request.Method == HttpMethod.Get:
                     body = """{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Linked track"}""";
                     break;
+                case "https://api.spotify.com/v1/me/tracks?limit=50&offset=0" when request.Method == HttpMethod.Get:
+                    body = """{"items":[{"track":{"uri":"spotify:track:0123456789ABCDEFGHIJKL"}},{"track":{"uri":"spotify:track:0123456789ABCDEFGHIJKM"}}],"next":null}""";
+                    break;
                 case "https://api.spotify.com/v1/me/playlists?limit=50&offset=0" when request.Method == HttpMethod.Get:
                     body = PlaylistExists
                         ? """{"items":[{"id":"1111111111111111111111","name":"Alice","description":"BadWolfAudioBot Discord user: 30","owner":{"id":"owner"}},{"id":"2222222222222222222222","name":"Bob","description":"BadWolfAudioBot Discord user: 31","owner":{"id":"owner"}},{"id":"3333333333333333333333","name":"Rock Mix","owner":{"id":"public-owner"}}],"next":null}"""
@@ -1107,12 +1128,14 @@ internal static class Program
                     body = """{"display_name":"Test account","account_id":"account","id":"owner"}""";
                     break;
                 default:
-                    if (request.Method == HttpMethod.Get && url.StartsWith("https://api.spotify.com/v1/search?type=playlist&", StringComparison.Ordinal))
+                    if (request.Method == HttpMethod.Get && url.StartsWith("https://api.spotify.com/v1/search?type=playlist,album&", StringComparison.Ordinal))
                     {
                         PlaylistSearches++;
                         body = url.Contains("Ambiguous%20Mix", StringComparison.Ordinal)
-                            ? """{"playlists":{"items":[{"id":"5555555555555555555555","name":"Ambiguous Mix","owner":{"id":"public-owner","display_name":"First"}},{"id":"6666666666666666666666","name":"Ambiguous Mix","owner":{"id":"public-owner","display_name":"Second"}}],"next":null}}"""
-                            : """{"playlists":{"items":[{"id":"4444444444444444444444","name":"Public Rock","owner":{"id":"public-owner"}}],"next":null}}""";
+                            ? """{"playlists":{"items":[{"id":"5555555555555555555555","name":"Ambiguous Mix","owner":{"id":"public-owner","display_name":"First"}}],"next":null},"albums":{"items":[{"id":"6666666666666666666666","name":"Ambiguous Mix","artists":[{"name":"Pink Floyd"}],"total_tracks":12,"release_date":"1979"}],"next":null}}"""
+                            : url.Contains("The%20Wall", StringComparison.Ordinal)
+                                ? """{"playlists":{"items":[],"next":null},"albums":{"items":[{"id":"7777777777777777777777","name":"The Wall","artists":[{"name":"Pink Floyd"}],"total_tracks":26}],"next":null}}"""
+                                : """{"playlists":{"items":[{"id":"4444444444444444444444","name":"Public Rock","owner":{"id":"public-owner"}}],"next":null},"albums":{"items":[],"next":null}}""";
                     }
                     else if (request.Method == HttpMethod.Get && url.StartsWith("https://api.spotify.com/v1/search?", StringComparison.Ordinal))
                     {

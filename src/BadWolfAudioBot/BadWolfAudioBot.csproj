@@ -9,7 +9,7 @@
     <SelfContained>false</SelfContained>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.6.1</Version>
+    <Version>0.7.0</Version>
     <ApplicationIcon>Assets\BadWolfAudioBot.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>

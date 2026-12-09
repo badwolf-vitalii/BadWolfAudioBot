@@ -20,6 +20,9 @@ internal sealed record AppSettings
     public ulong? DiscordVoiceChannelId { get; init; }
     public bool DiscordCommandsEnabled { get; init; }
     public string? ProtectedBotToken { get; init; }
+    public bool TelegramEnabled { get; init; }
+    public string? ProtectedTelegramToken { get; init; }
+    public string TelegramAllowedUserIds { get; init; } = "";
 }
 
 // The settings file contains appearance and volume preferences and a DPAPI-protected token.
@@ -77,10 +80,13 @@ internal sealed class SettingsStore
     }
 
     [SupportedOSPlatform("windows")]
-    public static string? ReadToken(AppSettings settings)
+    public static string? ReadToken(AppSettings settings) => UnprotectToken(settings.ProtectedBotToken);
+
+    [SupportedOSPlatform("windows")]
+    internal static string? UnprotectToken(string? protectedToken)
     {
-        if (string.IsNullOrEmpty(settings.ProtectedBotToken)) return null;
-        byte[] plaintext = ProtectedData.Unprotect(Convert.FromBase64String(settings.ProtectedBotToken),
+        if (string.IsNullOrEmpty(protectedToken)) return null;
+        byte[] plaintext = ProtectedData.Unprotect(Convert.FromBase64String(protectedToken),
             null, DataProtectionScope.CurrentUser);
         try { return Encoding.UTF8.GetString(plaintext); }
         finally { CryptographicOperations.ZeroMemory(plaintext); }

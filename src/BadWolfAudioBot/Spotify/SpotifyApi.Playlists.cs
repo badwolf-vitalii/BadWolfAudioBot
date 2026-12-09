@@ -4,11 +4,17 @@ using System.Text.Json;
 
 namespace BadWolfAudioBot.Spotify;
 
+internal enum SpotifyContextKind { Playlist, Album }
+
+// Shared playback candidate. Album candidates are never returned by the
+// personal playlist resolution or used in the playlist mutation paths.
 internal sealed record SpotifyPlaylist(string Id, string Name, string? Description,
-    string? OwnerId = null, string? OwnerName = null, int? TotalItems = null)
+    string? OwnerId = null, string? OwnerName = null, int? TotalItems = null,
+    SpotifyContextKind Kind = SpotifyContextKind.Playlist, string? ReleaseDate = null)
 {
-    internal string Uri => "spotify:playlist:" + Id;
-    internal string Link => "https://open.spotify.com/playlist/" + Id;
+    internal string ContextType => Kind == SpotifyContextKind.Album ? "album" : "playlist";
+    internal string Uri => $"spotify:{ContextType}:{Id}";
+    internal string Link => $"https://open.spotify.com/{ContextType}/{Id}";
 }
 
 // Preserve structured candidates across the Spotify/Discord boundary.
@@ -17,10 +23,15 @@ internal sealed class SpotifyPlaylistChoiceException : SpotifyException
     internal IReadOnlyList<SpotifyPlaylist> Candidates { get; }
 
     internal SpotifyPlaylistChoiceException(IEnumerable<SpotifyPlaylist> candidates)
-        : base("Several matching playlists found. Use /playlist name: with a Spotify playlist link:\n" +
+        : base("Several matching " +
+            (candidates.All(p => p.Kind == SpotifyContextKind.Playlist) ? "playlists" :
+                candidates.All(p => p.Kind == SpotifyContextKind.Album) ? "albums" : "playlists and albums") +
+            " found. Use /playlist name: with an exact Spotify link:\n" +
             string.Join("\n", candidates.Take(5).Select((p, i) =>
-                $"{i + 1}. {SpotifyPlayback.LimitText(p.Name, 90)}" +
-                (string.IsNullOrWhiteSpace(p.OwnerName) ? "" : $" — {SpotifyPlayback.LimitText(p.OwnerName, 60)}") + $" — {p.Link}")))
+                $"{i + 1}. {SpotifyPlayback.LimitText(p.Name, 90)} [{p.ContextType}]" +
+                (string.IsNullOrWhiteSpace(p.OwnerName) ? "" : $" — {SpotifyPlayback.LimitText(p.OwnerName, 60)}") +
+                (p.ReleaseDate is { Length: >= 4 } date && p.Kind == SpotifyContextKind.Album ? $" ({date[..4]})" : "") +
+                $" — {p.Link}")))
     {
         Candidates = candidates.Take(5).ToArray();
     }
@@ -97,66 +108,128 @@ internal sealed partial class SpotifyApi
         return new SpotifyPlaylist(id!, name, String(item, "description"), ownerId, ownerName, total);
     }
 
-    private static SpotifyPlaylist? MatchPlaylistName(IEnumerable<SpotifyPlaylist> playlists, string name)
+    private static SpotifyPlaylist? ParseAlbum(JsonElement item)
     {
-        var candidates = playlists.DistinctBy(p => p.Id).ToList();
-        var matches = candidates.Where(p => string.Equals(p.Name.Trim(), name, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (matches.Count == 0)
-            matches = candidates.Where(p => p.Name.Contains(name, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (matches.Count <= 1) return matches.SingleOrDefault();
-        throw new SpotifyPlaylistChoiceException(matches);
+        string? id = String(item, "id");
+        string? name = String(item, "name");
+        if (!ValidPlaylistId(id) || string.IsNullOrWhiteSpace(name)) return null;
+        string? artists = item.TryGetProperty("artists", out var array) && array.ValueKind == JsonValueKind.Array
+            ? string.Join(", ", array.EnumerateArray().Select(artist => String(artist, "name"))
+                .Where(artist => !string.IsNullOrWhiteSpace(artist)))
+            : null;
+        int? total = null;
+        if (item.TryGetProperty("total_tracks", out var count) && count.ValueKind == JsonValueKind.Number &&
+            count.TryGetInt32(out int n) && n >= 0)
+            total = n;
+        return new SpotifyPlaylist(id!, name, null, OwnerName: artists, TotalItems: total,
+            Kind: SpotifyContextKind.Album, ReleaseDate: String(item, "release_date"));
     }
+
+    private static SpotifyPlaylist? ChooseContext(IEnumerable<SpotifyPlaylist> matches)
+    {
+        var candidates = matches.DistinctBy(p => p.Uri).ToList();
+        if (candidates.Count <= 1) return candidates.SingleOrDefault();
+        throw new SpotifyPlaylistChoiceException(candidates);
+    }
+
+    private static bool ExactName(SpotifyPlaylist item, string name) =>
+        string.Equals(item.Name.Trim(), name, StringComparison.OrdinalIgnoreCase);
+
+    private static bool MatchesAlbumArtist(SpotifyPlaylist item, string? artist) =>
+        artist is null || item.OwnerName is not null &&
+        item.OwnerName.Contains(artist, StringComparison.OrdinalIgnoreCase);
 
     internal async Task<SpotifyPlaylist?> ResolveNamedPlaylistAsync(string input, Action check, CancellationToken ct)
     {
         string name = input.Trim();
         check();
-        if (SpotifyTrackLink.TryGetPlaylistId(name, out string id))
+        bool albumLink = SpotifyTrackLink.TryGetAlbumId(name, out string id);
+        if (albumLink || SpotifyTrackLink.TryGetPlaylistId(name, out id))
         {
+            string type = albumLink ? "album" : "playlist";
             try
             {
-                using var response = await SendAsync(HttpMethod.Get, "playlists/" + Uri.EscapeDataString(id), null, ct);
+                using var response = await SendAsync(HttpMethod.Get, type + "s/" + Uri.EscapeDataString(id), null, ct, check);
                 using var json = await ReadJsonAsync(response, ct);
                 check();
-                var exact = ParsePlaylist(json.RootElement);
+                var exact = albumLink ? ParseAlbum(json.RootElement) : ParsePlaylist(json.RootElement);
                 if (exact is null || exact.Id != id)
-                    throw new SpotifyException("Spotify did not return the requested playlist.");
+                    throw new SpotifyException($"Spotify did not return the requested {type}.");
                 return exact;
             }
             catch (SpotifyException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { return null; }
         }
         if (SpotifyTrackLink.LooksLikeLink(name))
-            throw new SpotifyException("Enter a playlist name or a direct open.spotify.com/playlist link or playlist URI.");
+            throw new SpotifyException("Enter a playlist or album name, or a direct Spotify playlist/album link or URI.");
         if (name.Length is 0 or > 250)
-            throw new SpotifyException("Enter a playlist name of at most 250 characters.");
+            throw new SpotifyException("Enter a playlist or album name of at most 250 characters.");
 
-        // Prefer the account's own and followed playlists (including public
-        // lists) over similarly named catalog results.
-        var library = await ReadAccountPlaylistsAsync(check, ct);
-        check();
-        var match = MatchPlaylistName(library, name);
-        if (match is not null) return match;
+        // Preserve the established priority for an exact match in the user's
+        // own/followed playlists. An explicit album: prefix bypasses that
+        // priority and allows Artist - Album to narrow the album results.
+        bool albumOnly = name.StartsWith("album:", StringComparison.OrdinalIgnoreCase);
+        string? artist = null;
+        if (albumOnly) name = name["album:".Length..].Trim();
+        if (name.Length == 0)
+            throw new SpotifyException("Enter an album name after album:.");
 
-        // Development-mode Spotify API allows at most 10 search results per
-        // page. Use the first ranked page and require an actual name match.
-        // A failed library read must not silently fall back to a differently
-        // owned public playlist with the same name.
+        List<SpotifyPlaylist> library = [];
+        if (!albumOnly)
+        {
+            library = await ReadAccountPlaylistsAsync(check, ct);
+            check();
+            var own = library.Where(p => ExactName(p, name)).ToList();
+            if (own.Count != 0) return ChooseContext(own);
+        }
+
+        string albumName = name;
+        int separator = name.IndexOf(" - ", StringComparison.Ordinal);
+        // Keep ordinary playlist titles containing a hyphen searchable as
+        // written. Artist - Album is used as an additional album match.
+        if (separator > 0 && separator + 3 < name.Length)
+        {
+            artist = name[..separator].Trim();
+            albumName = name[(separator + 3)..].Trim();
+        }
+        string query = albumOnly && artist is not null
+            ? $"album:{albumName} artist:{artist}" : name;
+        // A combined catalog request returns up to ten results of each kind.
+        // Never start an unrelated first result merely because it was ranked.
+        string types = albumOnly ? "album" : "playlist,album";
         using var searchResponse = await SendAsync(HttpMethod.Get,
-            "search?type=playlist&limit=10&q=" + Uri.EscapeDataString(name), null, ct, check);
+            $"search?type={types}&limit=10&q=" + Uri.EscapeDataString(query), null, ct, check);
         using var search = await ReadJsonAsync(searchResponse, ct);
         check();
-        if (!search.RootElement.TryGetProperty("playlists", out var page))
-            throw new SpotifyException("Spotify returned no valid playlist search response.");
-        return MatchPlaylistName(PageItems(page).EnumerateArray().Select(ParsePlaylist).OfType<SpotifyPlaylist>(), name);
+        var catalog = new List<SpotifyPlaylist>();
+        if (!albumOnly)
+        {
+            if (!search.RootElement.TryGetProperty("playlists", out var playlists))
+                throw new SpotifyException("Spotify returned no valid playlist search response.");
+            catalog.AddRange(PageItems(playlists).EnumerateArray().Select(ParsePlaylist).OfType<SpotifyPlaylist>());
+        }
+        if (!search.RootElement.TryGetProperty("albums", out var albums))
+            throw new SpotifyException("Spotify returned no valid album search response.");
+        catalog.AddRange(PageItems(albums).EnumerateArray().Select(ParseAlbum).OfType<SpotifyPlaylist>());
+
+        bool Exact(SpotifyPlaylist item) => ExactName(item, name) ||
+            item.Kind == SpotifyContextKind.Album && ExactName(item, albumName) && MatchesAlbumArtist(item, artist);
+        var exactMatches = catalog.Where(Exact).ToList();
+        if (exactMatches.Count != 0) return ChooseContext(exactMatches);
+
+        var partialMatches = library.Concat(catalog).Where(p =>
+            p.Name.Contains(name, StringComparison.OrdinalIgnoreCase) ||
+            p.Kind == SpotifyContextKind.Album &&
+            p.Name.Contains(albumName, StringComparison.OrdinalIgnoreCase) && MatchesAlbumArtist(p, artist));
+        return ChooseContext(partialMatches);
     }
 
     internal async Task PlayPlaylistAsync(SpotifyPlaylist playlist, string deviceId, CancellationToken ct,
         Action? beforeSend = null)
     {
         if (!ValidPlaylistId(playlist.Id))
-            throw new SpotifyException("Invalid Spotify playlist ID.");
+            throw new SpotifyException($"Invalid Spotify {playlist.ContextType} ID.");
         if (playlist.TotalItems == 0)
-            throw new SpotifyException($"Playlist '{playlist.Name}' is empty.");
+            throw new SpotifyException($"The {playlist.ContextType} '{playlist.Name}' is empty.");
         // Start the full Spotify context instead of fetching its tracks. The
         // current API restricts item enumeration for playlists we do not own.
         using var response = await SendAsync(HttpMethod.Put,

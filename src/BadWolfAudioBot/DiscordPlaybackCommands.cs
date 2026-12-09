@@ -35,7 +35,7 @@ internal sealed class DiscordPlaybackCommands : IDisposable
     private static readonly (string Name, string Description, ChatPlaybackAction Action)[] Definitions =
     [
         ("play", "Resume playback or play a Spotify track by name or link", ChatPlaybackAction.Play),
-        ("playlist", "Play your playlist, a Discord member’s playlist or a Spotify playlist by name or link", ChatPlaybackAction.Playlist),
+        ("playlist", "Play personal playlists, Liked Songs, or Spotify playlists and albums by name or link", ChatPlaybackAction.Playlist),
         ("like", "Add the current track to your personal playlist on the controller account", ChatPlaybackAction.Like),
         ("unlike", "Remove the current track from your personal playlist", ChatPlaybackAction.Unlike),
         ("nowplaying", "Show the current Spotify track, progress, shuffle and repeat", ChatPlaybackAction.NowPlaying),
@@ -87,7 +87,7 @@ internal sealed class DiscordPlaybackCommands : IDisposable
         if (definition.Action == ChatPlaybackAction.Playlist)
         {
             builder.AddOption("user", ApplicationCommandOptionType.User, "Discord member whose playlist to play; omit for your own", isRequired: false);
-            builder.AddOption("name", ApplicationCommandOptionType.String, "Spotify playlist name or direct playlist link/URI",
+            builder.AddOption("name", ApplicationCommandOptionType.String, "Playlist/album name, album: Artist - Title, Liked Songs, or Spotify link/URI",
                 isRequired: false, minLength: 1, maxLength: 250);
         }
         if (definition.Action == ChatPlaybackAction.Shuffle)

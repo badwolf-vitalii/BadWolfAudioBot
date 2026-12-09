@@ -8,6 +8,8 @@
   <ItemGroup>
     <Compile Include="../../BadWolfAudioBot/Spotify/SpotifyApi.cs" Link="SpotifyApi.cs" />
     <Compile Include="../../BadWolfAudioBot/Spotify/SpotifyApi.Playlists.cs" Link="SpotifyApi.Playlists.cs" />
+    <Compile Include="../../BadWolfAudioBot/Spotify/SpotifyApi.Library.cs" Link="SpotifyApi.Library.cs" />
+    <Compile Include="../../BadWolfAudioBot/Telegram/TelegramBot.cs" Link="TelegramBot.cs" />
     <Compile Include="../../BadWolfAudioBot/DiscordMusicStore.cs" Link="DiscordMusicStore.cs" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.24" />
     <Compile Include="../../BadWolfAudioBot/Spotify/SpotifyOAuth.cs" Link="SpotifyOAuth.cs" />
