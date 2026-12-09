@@ -1,6 +1,6 @@
 # Spotify tab
 
-Included in BadWolfAudioBot 0.4.0.
+Included in BadWolfAudioBot 0.5.0.
 
 The Spotify tab in BadWolfAudioBot hosts the official Spotify Web Player in Microsoft Edge WebView2 and provides optional personal playback controls through the official Spotify Web API. There is one desktop window and one application executable. Spotify playback commands do not start or configure Discord audio capture.
 
@@ -42,4 +42,4 @@ From the repository root:
     dotnet run --project src/BadWolfAudioBot -c Release
     dotnet run --project src/tests/BadWolfAudioBot.SpotifyTests -c Release
 
-The tests use fake HTTP responses and dummy credentials, not Spotify accounts. They verify PKCE, callback state validation, session refresh and rotation, search and direct-link playback requests, device filtering, selected-device playback state and progress, personal playlist creation, duplicate prevention, removal and ownership, personal/library/public playlist resolution and playback, SQLite persistence and migration, quota errors and Windows DPAPI persistence. Live OAuth and actual playback require the user's Spotify application and Premium account.
+The tests use fake HTTP responses and dummy credentials, not Spotify accounts. They verify PKCE, callback state validation, session refresh and rotation, search and direct-link playback requests, device filtering, selected-device playback state and progress, personal playlist creation, duplicate prevention, removal and ownership, personal/library/public playlist resolution and playback, SQLite persistence and migration, shuffle/repeat state changes and readback, HTTP 403 diagnostics, quota errors and Windows DPAPI persistence. Live OAuth and actual playback require the user's Spotify application and Premium account.

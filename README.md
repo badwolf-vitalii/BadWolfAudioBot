@@ -2,7 +2,7 @@
 
 # BadWolfAudioBot
 
-**Version 0.4.0** · Windows x64 · .NET 8 / Visual Studio 2022
+**Version 0.5.0** · Windows x64 · .NET 8 / Visual Studio 2022
 
 A Windows desktop application and Discord bot that streams real-time audio from selected playback devices or applications to Discord voice channels.
 
@@ -13,7 +13,8 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 - Modern WPF interface with light and dark themes, a compact header, a custom Windows application icon, a connection/streaming indicator, and always-visible start/stop controls. Theme, streaming and local-monitor volumes (including mute), selected Discord server/channel, selected capture mode and endpoint IDs, and the optional Discord command permission are remembered between normal application restarts.
 - Bot token is remembered after a successful connection using Windows DPAPI (current-user scope), not plaintext. Use **Forget token** while disconnected to remove the locally saved credential.
 - 48 kHz stereo PCM with bounded buffering, silence on underrun and Opus transmission.
-- Optional Discord slash commands for Spotify playback, direct track links, personal playlists, current-track progress and relay volume; live track nickname and Listening activity during streaming.
+- Optional Discord slash commands for Spotify playback, direct track links, personal and public playlists, shuffle, repeat, current-track progress and relay volume; live track nickname and Listening activity during streaming.
+- Interactive playlist selection with Spotify previews, reusable playback buttons in private Discord replies, and transport/mode actions in the bot's Apps context menu.
 - Local SQLite history of authorized Discord play requests and persistent per-user Spotify playlist bindings.
 - Independent Discord streaming and local-monitor volume with optional monitoring of a dedicated output-device source. No microphone, recording or FFmpeg; a separately installed virtual audio cable is optional for isolated endpoint routing. Spotify personal playback controls do not start audio capture. Only share audio you have permission to transmit.
 
@@ -60,11 +61,12 @@ Run the PCM buffer, UDP lifecycle and settings smoke tests (uses localhost only,
 
     dotnet run --project src/tests/BadWolfAudioBot.AudioTests -c Release
 
-On Windows x64, run the WPF theme, tab-state, saved preferences, responsive layout, Discord command and metadata lifecycle UI smoke tests:
+On Windows x64, run the WPF theme, tab-state, saved preferences, responsive layout, Discord command/component and metadata lifecycle UI smoke tests:
 
     dotnet run --project src/tests/BadWolfAudioBot.UiTests -c Release
+    dotnet run --project src/tests/BadWolfAudioBot.UiTests -c Release -- --startup-spotify
 
-Run the Spotify API, authorization, personal playlist and SQLite history tests (mock HTTP responses and temporary local databases):
+Run the Spotify API, authorization, personal/public playlist, shuffle/repeat, HTTP 403 diagnostics and SQLite history/migration tests (mock HTTP responses and temporary local databases):
 
     dotnet run --project src/tests/BadWolfAudioBot.SpotifyTests -c Release
 
