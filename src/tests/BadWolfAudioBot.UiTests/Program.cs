@@ -229,6 +229,36 @@ internal static class Program
             ApplyLayout(window);
             Check(transport.Visibility == Visibility.Visible && transport.ActualHeight > 0,
                 "playback toolbar has layout space with settings expanded");
+            var accountCard = (Border)spotify.FindName("SpotifyAccountCard");
+            var deviceCard = (Border)spotify.FindName("SpotifyDeviceCard");
+            var apiColumns = (Grid)spotify.FindName("ApiSettingsColumns");
+            var connectButton = (Button)spotify.FindName("ConnectButton");
+            var forgetButton = (Button)spotify.FindName("ForgetButton");
+            var refreshButton = (Button)spotify.FindName("RefreshButton");
+            Check(ReferenceEquals(accountCard.Parent, apiColumns) && ReferenceEquals(deviceCard.Parent, apiColumns) &&
+                Grid.GetColumn(accountCard) == 0 && Grid.GetColumn(deviceCard) == 2,
+                "Spotify account and Connect device occupy separate columns");
+            foreach (double width in new[] { 1000d, 750d, 580d })
+            {
+                LayoutAt(width);
+                Point accountOrigin = accountCard.TranslatePoint(new Point(), apiColumns);
+                Point deviceOrigin = deviceCard.TranslatePoint(new Point(), apiColumns);
+                Check(accountCard.ActualWidth > deviceCard.ActualWidth && deviceCard.ActualWidth > 0 &&
+                    Math.Abs(accountOrigin.Y - deviceOrigin.Y) < 1 &&
+                    accountOrigin.X + accountCard.ActualWidth <= deviceOrigin.X &&
+                    deviceOrigin.X + deviceCard.ActualWidth <= apiColumns.ActualWidth + 1,
+                    "both API cards align side by side within the available width: " + width);
+                bool FitsHorizontally(FrameworkElement element, Border card)
+                {
+                    Point position = element.TranslatePoint(new Point(), card);
+                    return element.ActualWidth > 0 && position.X >= -1 &&
+                        position.X + element.ActualWidth <= card.ActualWidth + 1;
+                }
+                Check(FitsHorizontally(spotifyId, accountCard) && FitsHorizontally(connectButton, accountCard) &&
+                    FitsHorizontally(forgetButton, accountCard) && FitsHorizontally(connectDevices, deviceCard) &&
+                    FitsHorizontally(refreshButton, deviceCard),
+                    "all Spotify settings inputs and buttons fit their columns: " + width);
+            }
             apiSettings.IsExpanded = false;
             ApplyLayout(window);
             Check(spotifyId.Text == clientId, "existing Spotify settings loaded inside main window");
