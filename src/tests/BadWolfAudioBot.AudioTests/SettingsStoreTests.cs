@@ -26,6 +26,23 @@ internal static class SettingsStoreTests
             store.Save(new AppSettings { DarkTheme = true, VolumePercent = 23.75 });
             Check(store.Load().VolumePercent == 23.75, "fractional volume persists");
             Check(store.Load().DarkTheme, "dark theme persists");
+            Check(store.Load().LocalVolumePercent == 0 && !store.Load().LocalMonitorEnabled &&
+                !store.Load().DeviceCaptureMode, "legacy settings preserve original source mode and silent monitor");
+            store.Save(store.Load() with { LocalVolumePercent = 180 });
+            Check(store.Load().LocalVolumePercent == 100, "local gain clamped");
+            store.Save(store.Load() with { LocalVolumePercent = 18.5, LocalMonitorEnabled = true,
+                DeviceCaptureMode = true, CaptureDeviceId = "cable", LocalOutputDeviceId = "headphones" });
+            Check(store.Load().LocalVolumePercent == 18.5 && store.Load().VolumePercent == 23.75 &&
+                store.Load().LocalMonitorEnabled && store.Load().DeviceCaptureMode &&
+                store.Load().CaptureDeviceId == "cable" && store.Load().LocalOutputDeviceId == "headphones",
+                "independent gains and exact endpoint preferences round-trip");
+            Check(store.Load().DiscordServerId is null && store.Load().DiscordVoiceChannelId is null &&
+                !store.Load().DiscordCommandsEnabled, "legacy settings do not grant chat permission");
+            store.Save(store.Load() with { DiscordServerId = 123456789012345678UL,
+                DiscordVoiceChannelId = 987654321098765432UL, DiscordCommandsEnabled = true });
+            Check(store.Load().DiscordServerId == 123456789012345678UL &&
+                store.Load().DiscordVoiceChannelId == 987654321098765432UL &&
+                store.Load().DiscordCommandsEnabled, "Discord snowflake IDs and explicit permission persist");
             if (OperatingSystem.IsWindows())
             {
                 string token = "test-only-" + Guid.NewGuid().ToString("N");

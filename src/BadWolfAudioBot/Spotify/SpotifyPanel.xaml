@@ -23,7 +23,7 @@
                             Click="Play_Click" MinHeight="34" Margin="8,0,0,0"/>
                     <TextBox x:Name="SearchBox" MinHeight="34" MaxLength="500" KeyDown="Search_KeyDown"
                              TextChanged="Search_Changed" AutomationProperties.Name="Search tracks"
-                             ToolTip="Enter a song or artist. Authorize the API and choose a device to play the first result."/>
+                             ToolTip="Enter a song, artist, direct Spotify track link or track URI. Authorize the API and choose a device."/>
                 </DockPanel>
                 <DockPanel Margin="0,5,0,0">
                     <TextBlock x:Name="BrowserStatus" Text="Web player not loaded" Style="{StaticResource HintStyle}" VerticalAlignment="Center"/>
@@ -36,45 +36,49 @@
         </Border>
         <Expander x:Name="ApiSettings" Grid.Row="2" Header="Spotify API settings" Foreground="{DynamicResource InkBrush}" Margin="0,0,0,7">
             <ScrollViewer MaxHeight="160" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <StackPanel Margin="0,6,0,0">
-                <Border Style="{StaticResource CardStyle}" Margin="0,0,0,10" Padding="14,12">
-                    <StackPanel>
-                        <DockPanel Margin="0,0,0,10">
-                            <Border DockPanel.Dock="Right" Background="{DynamicResource NeutralBadgeBrush}" CornerRadius="5" Padding="8,4">
-                                <TextBlock x:Name="AccountState" Text="NOT CONNECTED" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource MutedBrush}"/>
-                            </Border>
-                            <TextBlock Text="Spotify account" Style="{StaticResource SectionTitleStyle}" VerticalAlignment="Center"/>
-                        </DockPanel>
-                        <TextBlock x:Name="ApiAccountText" Text="API account: not verified yet"
-                                   Style="{StaticResource HintStyle}" TextWrapping="Wrap" Margin="0,0,0,6"/>
-                        <TextBlock Text="Client ID" Style="{StaticResource FieldLabelStyle}"/>
-                        <DockPanel>
-                            <Button x:Name="ConnectButton" DockPanel.Dock="Right" Style="{StaticResource PrimaryButtonStyle}" Content="Connect Spotify"
-                                    MinHeight="34" Margin="8,0,0,0" Click="Connect_Click"/>
-                            <TextBox x:Name="ClientIdBox" MaxLength="32" MinHeight="34" AutomationProperties.Name="Spotify application Client ID"/>
-                        </DockPanel>
-                        <DockPanel Margin="0,7,0,0">
-                            <Button x:Name="ForgetButton" DockPanel.Dock="Right" Style="{StaticResource DangerButtonStyle}" Content="Forget account" Click="Forget_Click"
-                                    MinHeight="26" Padding="7,3" Margin="8,0,0,0"/>
-                            <TextBlock Text="Authorization is saved encrypted on this Windows account." Style="{StaticResource HintStyle}" VerticalAlignment="Center"/>
-                        </DockPanel>
-                    </StackPanel>
-                </Border>
-
-                    <Border Style="{StaticResource CardStyle}" Padding="10">
+                <Grid x:Name="ApiSettingsColumns" Margin="0,6,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="3*"/>
+                        <ColumnDefinition Width="8"/>
+                        <ColumnDefinition Width="2*"/>
+                    </Grid.ColumnDefinitions>
+                    <Border x:Name="SpotifyAccountCard" Grid.Column="0" Style="{StaticResource CardStyle}"
+                            Padding="10" VerticalAlignment="Top">
                         <StackPanel>
-                        <TextBlock Text="Spotify Connect device" Style="{StaticResource FieldLabelStyle}"/>
-                        <DockPanel Margin="0,0,0,12">
-                            <Button x:Name="RefreshButton" DockPanel.Dock="Right" Content="Refresh" Click="Refresh_Click" MinHeight="34" Margin="8,0,0,0"/>
-                            <ComboBox x:Name="DeviceBox" ItemTemplate="{StaticResource DeviceTemplate}" MinHeight="34"
-                                      SelectionChanged="Device_Changed" AutomationProperties.Name="Spotify Connect device"/>
-                        </DockPanel>
-
-
-
+                            <DockPanel Margin="0,0,0,10">
+                                <Border DockPanel.Dock="Right" Background="{DynamicResource NeutralBadgeBrush}" CornerRadius="5" Padding="8,4">
+                                    <TextBlock x:Name="AccountState" Text="NOT CONNECTED" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource MutedBrush}"/>
+                                </Border>
+                                <TextBlock Text="Spotify account" Style="{StaticResource SectionTitleStyle}" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <TextBlock x:Name="ApiAccountText" Text="API account: not verified yet"
+                                       Style="{StaticResource HintStyle}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                            <TextBlock Text="Client ID" Style="{StaticResource FieldLabelStyle}"/>
+                            <DockPanel>
+                                <Button x:Name="ConnectButton" DockPanel.Dock="Right" Style="{StaticResource PrimaryButtonStyle}" Content="Connect Spotify"
+                                        MinHeight="34" Margin="8,0,0,0" Click="Connect_Click"/>
+                                <TextBox x:Name="ClientIdBox" MaxLength="32" MinHeight="34"
+                                         AutomationProperties.Name="Spotify application Client ID"/>
+                            </DockPanel>
+                            <DockPanel Margin="0,7,0,0">
+                                <Button x:Name="ForgetButton" DockPanel.Dock="Right" Style="{StaticResource DangerButtonStyle}" Content="Forget account" Click="Forget_Click"
+                                        MinHeight="26" Padding="7,3" Margin="8,0,0,0" VerticalAlignment="Top"/>
+                                <TextBlock Text="Authorization is saved encrypted on this Windows account." Style="{StaticResource HintStyle}" VerticalAlignment="Center"/>
+                            </DockPanel>
                         </StackPanel>
                     </Border>
-                </StackPanel>
+                    <Border x:Name="SpotifyDeviceCard" Grid.Column="2" Style="{StaticResource CardStyle}"
+                            Padding="10" VerticalAlignment="Top">
+                        <StackPanel>
+                            <TextBlock Text="Spotify Connect device" Style="{StaticResource FieldLabelStyle}"/>
+                            <DockPanel>
+                                <Button x:Name="RefreshButton" DockPanel.Dock="Right" Content="Refresh" Click="Refresh_Click" MinHeight="34" Margin="8,0,0,0"/>
+                                <ComboBox x:Name="DeviceBox" ItemTemplate="{StaticResource DeviceTemplate}" MinHeight="34"
+                                          SelectionChanged="Device_Changed" AutomationProperties.Name="Spotify Connect device"/>
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+                </Grid>
             </ScrollViewer>
         </Expander>
         <!-- Playback belongs to the main player, not the collapsible API settings.

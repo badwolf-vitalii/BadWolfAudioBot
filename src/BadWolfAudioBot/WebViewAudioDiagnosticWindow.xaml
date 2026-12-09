@@ -3,8 +3,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         Style="{StaticResource AppWindowStyle}"
-        Title="Window audio diagnostic" Width="600" Height="460" MinWidth="500" MinHeight="420"
-        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Loaded="Window_Loaded" Closed="Window_Closed">
+        Title="Window audio diagnostic" Width="660" Height="560" MinWidth="540" MinHeight="510"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Loaded="Window_Loaded" Closing="Window_Closing" Closed="Window_Closed">
     <Grid Margin="14">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -14,7 +14,7 @@
         </Grid.RowDefinitions>
         <StackPanel Margin="0,0,0,10">
             <TextBlock Text="Local WebView2 audio test" Style="{StaticResource SectionTitleStyle}"/>
-            <TextBlock Text="Pause all other audio in BadWolfAudioBot before testing. Use the Play test tone button below. Nothing is sent to Discord, saved as audio or downloaded." Style="{StaticResource HintStyle}" Margin="0,6,0,0"/>
+            <TextBlock Text="Pause all other audio in BadWolfAudioBot. Play the quiet test tone to compare capture at local session volumes of 100%, 25% and 0%. The original test-session volume is restored. Nothing is sent to Discord or saved as audio." Style="{StaticResource HintStyle}" Margin="0,6,0,0"/>
         </StackPanel>
         <Border Grid.Row="1" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Background="{DynamicResource SurfaceBrush}">
             <wv2:WebView2 x:Name="TestBrowser" AutomationProperties.Name="Local test tone"/>

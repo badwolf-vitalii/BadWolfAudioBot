@@ -2,7 +2,7 @@
 
 # BadWolfAudioBot
 
-**Version 0.3.0** · Windows x64 · .NET 8 / Visual Studio 2022
+**Version 0.4.0** · Windows x64 · .NET 8 / Visual Studio 2022
 
 A Windows desktop application and Discord bot that streams real-time audio from selected playback devices or applications to Discord voice channels.
 
@@ -10,10 +10,11 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 
 - Application / Window: capture the selected window's audio process tree, not an individual browser tab. For BadWolfAudioBot's own main window, the embedded browser's process root is resolved from WebView2 at stream start. Stops if the selected window or audio process closes.
 - Output device: capture an active playback endpoint, including headphones and speakers. All audio on it can be shared, including notifications and calls; avoid feedback.
-- Modern WPF interface with light and dark themes, a compact header, a custom Windows application icon, a connection/streaming indicator, and always-visible start/stop controls. Theme selection and streaming volume (including mute) are remembered between normal application restarts. On closing, the current volume is saved locally.
+- Modern WPF interface with light and dark themes, a compact header, a custom Windows application icon, a connection/streaming indicator, and always-visible start/stop controls. Theme, streaming and local-monitor volumes (including mute), selected Discord server/channel, selected capture mode and endpoint IDs, and the optional Discord command permission are remembered between normal application restarts.
 - Bot token is remembered after a successful connection using Windows DPAPI (current-user scope), not plaintext. Use **Forget token** while disconnected to remove the locally saved credential.
 - 48 kHz stereo PCM with bounded buffering, silence on underrun and Opus transmission.
-- No microphone, recording, virtual audio cable or FFmpeg. Spotify personal playback controls do not start audio capture. Only share audio you have permission to transmit.
+- Optional Discord slash commands for Spotify playback, direct track links, Liked Songs, current-track progress and relay volume; live track nickname and Listening activity during streaming.
+- Independent Discord streaming and local-monitor volume with optional monitoring of a dedicated output-device source. No microphone, recording or FFmpeg; a separately installed virtual audio cable is optional for isolated endpoint routing. Spotify personal playback controls do not start audio capture. Only share audio you have permission to transmit.
 
 ## Requirements
 
@@ -26,7 +27,7 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 ## Setup
 
 1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
-2. Install it to your server with View Channel, Connect and Speak permissions in the desired channel.
+2. Install it to your server with View Channel, Connect and Speak permissions in the desired channel. Include the `applications.commands` scope for slash commands and grant Change Nickname for automatic track nicknames.
 3. Open src/BadWolfAudioBot.sln in Visual Studio or run:
 
        dotnet build src/BadWolfAudioBot.sln -c Release
@@ -40,7 +41,7 @@ A Windows desktop application and Discord bot that streams real-time audio from 
 
 ## Troubleshooting
 
-If output-device capture works but window capture is silent, stop streaming and pause all other audio in BadWolfAudioBot. In **Audio relay**, choose **Test window audio**, then click the native **Play test tone** button at the bottom of the dialog once the page is ready. If browser playback needs a browser click, use **Play in browser** inside the local test page. The dialog checks navigation success and reports errors rather than claiming that an empty page is ready. The isolated local WebView2 serves its test document from memory, blocks external requests, generates a 440 Hz tone, and compares WASAPI process-loopback capture of the WPF owner PID and the isolated browser PID concurrently. It does not navigate to any media service, change the normal browser profile, record audio or transmit it to Discord. The dialog displays PCM byte count and peak level for both process roots and writes the results to `voice.log`. For the ordinary window list, the application's own main window uses its embedded browser's audio process group once the browser is loaded. Other sources and the Windows protected-media policy are unchanged. A successful test demonstrates capture of unprotected WebView2 audio only; it does not establish that all browser media can be captured.
+If output-device capture works but window capture is silent, stop streaming and pause all other audio in BadWolfAudioBot. In **Audio relay**, choose **Test window audio**, then click the native **Play test tone** button at the bottom of the dialog once the page is ready. If browser playback needs a browser click, use **Play in browser** inside the local test page. The dialog checks navigation success and reports errors rather than claiming that an empty page is ready. The isolated local WebView2 serves its test document from memory, blocks external requests, generates a 440 Hz tone, and compares WASAPI process-loopback capture of the WPF owner PID and the isolated browser PID concurrently. It does not navigate to any media service, change the normal browser profile, record audio or transmit it to Discord. The dialog displays PCM byte count and peak level for both process roots, then compares the isolated test browser's captured signal at Windows audio-session volumes of 100%, 25%, 0% and a repeated 100% reference. The probe temporarily adjusts only sessions belonging to the isolated test browser profile, restores their original volume and mute state (including on cancellation), and never changes the endpoint's master volume. Results are written to `voice.log`. This is a local synthetic-tone diagnostic, not a local-volume control for the normal player. For the ordinary window list, the application's own main window uses its embedded browser's audio process group once the browser is loaded. Other sources and the Windows protected-media policy are unchanged. A successful test demonstrates capture of unprotected WebView2 audio only; it does not establish that all browser media can be captured.
 
 If restore reports `NU1100` for `Microsoft.Web.WebView2`, reload the solution after pulling the updated `src/NuGet.Config`. The repository clears inherited disabled-source entries and maps WebView2 to NuGet.org, not Discord.Net. From the repository root, an explicit restore using only the repository configuration is available:
 
@@ -58,7 +59,7 @@ Run the PCM buffer, UDP lifecycle and settings smoke tests (uses localhost only,
 
     dotnet run --project src/tests/BadWolfAudioBot.AudioTests -c Release
 
-On Windows x64, run the WPF theme, tab-state and credential UI smoke tests:
+On Windows x64, run the WPF theme, tab-state, saved preferences, responsive layout, Discord command and metadata lifecycle UI smoke tests:
 
     dotnet run --project src/tests/BadWolfAudioBot.UiTests -c Release
 
@@ -73,11 +74,46 @@ On Windows x64, also verify that all three native libraries actually load and ex
 
 The outgoing PCM stream is paced by the app; the UDP transport drains in-flight sends before shutdown. Manual Windows smoke tests: verify application isolation, device audio, silence, volume, stopping, closing a source window, disconnecting the bot, unplugging a device and sustained audio playback.
 
-The initial source prototype requires Windows end-to-end testing with a real bot. Compilation alone does not establish voice interoperability.
+End-to-end testing with a real bot and an authorized Spotify account is still required to verify live voice interoperability, nickname permissions, activity and playback commands. The automated tests use local or mocked services.
 
 ## Spotify tab
 
-BadWolfAudioBot has two tabs in the same window: **Audio relay** and **Spotify**. The Spotify tab provides personal playback controls through official Spotify OAuth PKCE and Web API commands and remembers its authorization locally. Both tabs use the same light/dark theme. The application name, version, tabs and theme switch share one compact header row. The Spotify playback toolbar stays visible above its collapsible API settings. Switching tabs keeps the existing audio connection, source and Spotify session; the global Start/Stop controls remain available. The Spotify tab embeds the official Web Player in WebView2 for personal playback. Its browser profile is persistent in `%LOCALAPPDATA%/BadWolfAudioBot/BrowserProfile/`. The player initializes at app startup, even when Audio relay is the selected tab. With saved API authorization, Connect devices refresh automatically at startup and after browser navigation or reload. The controller restores an unambiguous previously selected device if its ID changes and retries an explicitly rejected device command (HTTP 404) at most once on an updated matching ID. It does not poll continuously or start playback automatically. Open the API settings to authorize search-and-play and select a Spotify Connect device. Microsoft Edge WebView2 Runtime is required; Spotify DRM compatibility in embedded browsers is not guaranteed. The window list includes BadWolfAudioBot and defaults to this instance's main window when no previous selection is available. Refresh preserves a manually selected source while it is still available; output-device selection is unchanged. Only capture and transmit audio you have permission to share. See [Spotify setup and controls](src/BadWolfAudioBot/Spotify/README.md).
+BadWolfAudioBot has two tabs in the same window: **Audio relay** and **Spotify**. The Spotify tab provides personal playback controls through official Spotify OAuth PKCE and Web API commands and remembers its authorization locally. Both tabs use the same light/dark theme. The application name, version, tabs, Start/Stop streaming controls and theme switch share a compact header; the streaming buttons wrap onto a second row at narrow window widths. The Spotify playback toolbar stays visible above its collapsible API settings. Switching tabs keeps the existing audio connection, source and Spotify session; the global Start/Stop controls remain available. The Spotify tab embeds the official Web Player in WebView2 for personal playback. Its browser profile is persistent in `%LOCALAPPDATA%/BadWolfAudioBot/BrowserProfile/`. The player initializes at app startup, even when Audio relay is the selected tab. With saved API authorization, Connect devices refresh automatically at startup and after browser navigation or reload. The controller restores an unambiguous previously selected device if its ID changes and retries an explicitly rejected device command (HTTP 404) at most once on an updated matching ID. Device discovery does not poll continuously or start playback automatically. During a live Discord relay, a separate read-only playback-state monitor checks the selected Spotify device approximately every eight seconds. Open the API settings to authorize search-and-play in the left column and select a Spotify Connect device in the right column. Microsoft Edge WebView2 Runtime is required; Spotify DRM compatibility in embedded browsers is not guaranteed. The window list includes BadWolfAudioBot and defaults to this instance's main window when no previous selection is available. Refresh preserves a manually selected source while it is still available; output-device selection is unchanged. Only capture and transmit audio you have permission to share. See [Spotify setup and controls](src/BadWolfAudioBot/Spotify/README.md).
+
+## Independent local and Discord volume
+
+For authorized audio, use a dedicated virtual playback endpoint (for example [VB-CABLE](https://vb-audio.com/Cable/), installed separately) if the local listening level must differ from the relay level. The application does not install a driver, change Windows default devices or modify another application's mixer settings.
+
+1. In Windows Settings > System > Sound > Volume mixer, route only the desired source application to the virtual playback endpoint (for VB-CABLE, **CABLE Input**). Keep its mixer volume and the capture endpoint's volume at the intended source level. Leave Discord and other applications on the normal physical output.
+2. In BadWolfAudioBot choose **Output device**, refresh, and select that virtual playback endpoint, not the cable's recording endpoint.
+3. Enable **Local monitoring**, select your headphones/speakers as **Local output device**, and set **Local volume** and **Stream volume** independently. Disable any separate Windows “Listen to this device” routing for the cable.
+4. Start streaming. The captured PCM feeds two bounded queues: one for Discord, one for the local WASAPI render endpoint. Either volume may be 0%; changing one never changes the other. Local monitoring is active only during streaming and does not alter Windows mixer settings. At 0% the local stream renders silence.
+
+The source and local output must be distinct; same-endpoint monitoring is rejected to prevent a direct feedback loop. Only endpoint capture supports the optional monitor; ordinary application/window capture is unchanged. If the local output fails, Discord relay continues and a local warning is shown. Both gains, endpoint IDs, source mode and monitoring preference are remembered on normal close. Missing saved endpoints require explicit selection; no silent fallback to a different device. The device-level capture warning still applies: only route audio you have permission to share to the dedicated cable.
+
+## Discord playback commands
+
+Enable **Allow playback, library and volume commands from Discord** in the Audio relay tab after connecting the bot. Commands are registered in the selected server; the Discord installation must include the `applications.commands` scope (the ordinary bot installation normally includes it). If registration fails, check the bot installation and refresh the server list. No Message Content Intent is required.
+
+| Command | Action |
+| --- | --- |
+| `/play song:Artist - Title` | Search for and request the first matching track |
+| `/play song:https://open.spotify.com/track/<id>` | Request the exact linked track; Spotify track URIs also accepted |
+| `/like` | Save the current track on the selected Connect device to the authorized Spotify account's Liked Songs |
+| `/nowplaying` | Show the selected device's current Spotify track, playing/paused state and elapsed/total time |
+| `/stop` | Stop playback by pausing; keep the voice connection |
+| `/pause` | Pause playback |
+| `/resume` | Resume playback |
+| `/next` | Next track |
+| `/prev` | Previous track |
+| `/volume level:35` | Set stream volume to 35% (0–100) |
+| `/volume` | Show current stream volume |
+| `/volumeup` | Increase stream volume by 10 percentage points |
+| `/volumedown` | Decrease stream volume by 10 percentage points |
+
+The desktop app must be running and streaming; Spotify playback commands also require Spotify authorization and a Connect device selected. Volume commands use the live relay slider, do not require Spotify authorization and never change local monitoring volume. Only members of the selected server who are in the bot's current live voice channel may control playback. Permission is off for new installations and is remembered after explicit opt-in; it can be revoked while streaming. This permission includes saving songs to the controller account's library, so enable it only for trusted participants. Server/channel IDs are saved and restored on bot connection; unavailable saved selections are not replaced with another server or channel. Forgetting the bot token clears saved Discord selections and chat permission. Connecting the bot and starting a stream still require explicit user actions. The commands reuse the desktop playback controller, including device-ID recovery; they do not start a relay, join another channel, change the selected audio source or bypass media protections. Responses are private to the invoker. Spotify has no separate Stop endpoint, so Stop and Pause have the same playback effect. Only use playback and audio sharing where authorized. Existing Spotify authorizations need one renewed consent for `user-library-modify`: Forget account, then Connect Spotify with the same Client ID and account. `/like` reads actual playback state, verifies the selected device and saves the current catalog track via `PUT /me/library`; it does not toggle or remove saved songs. Track links use the official track API and exact URI, not a search; album/playlist, shortened and unrelated links are rejected. The desktop search field accepts the same direct links.
+
+During a live relay, the bot automatically uses `Artist — Track` as its server nickname (up to 32 characters) and sets a standard Discord Listening activity (global to the bot). Grant the bot **Change Nickname** in the selected server; missing permission does not prevent streaming, activity or `/nowplaying`. The display follows the authorized, explicitly selected Spotify Connect device, not audio recognition; an unrelated device is never published. A paused track is marked in the activity. Metadata is checked approximately every eight seconds, with backoff on Spotify errors/rate limits; nickname and activity writes occur only when the displayed value changes. `/nowplaying` gives a private, fresh playback snapshot with a text progress bar and elapsed/total time when available, not a live-updating Discord Rich Presence bar. On no current track or stream end the original nickname is restored (including no nickname) and the activity cleared. Cleanup is best effort if Discord is unreachable or permission is revoked; failed restoration is retried before another stream or disconnect. A forced process termination cannot guarantee nickname restoration. Metadata failures do not interrupt the audio relay. Track names in the nickname and activity are visible to other Discord users while streaming.
 
 ## Application icon
 

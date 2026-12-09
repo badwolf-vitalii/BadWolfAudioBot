@@ -65,6 +65,14 @@ internal sealed class PcmBuffer
         }
     }
 
+    // Each consumer owns its own copy; neither gain nor a slow local device
+    // can modify the other consumer's samples or block its playback clock.
+    internal static void AddCapturedPacket(PcmBuffer stream, PcmBuffer? monitor, ReadOnlySpan<byte> packet)
+    {
+        stream.Add(packet);
+        monitor?.Add(packet);
+    }
+
     public static double ApplyVolume(Span<byte> pcm, double volume)
     {
         double peak = 0;

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -13,7 +14,7 @@ namespace BadWolfAudioBot;
 public partial class WebViewAudioDiagnosticWindow : Window
 {
     private CancellationTokenSource? activeMeasurement;
-    private bool closed, measuring, pageReady, startingTone;
+    private bool closed, measuring, pageReady, startingTone, closeRequested;
     private CoreWebView2? diagnosticBrowser;
     private const string LocalOrigin = "https://audio-test.invalid/";
 
@@ -61,7 +62,7 @@ public partial class WebViewAudioDiagnosticWindow : Window
                     button.disabled = false;
                 };
                 oscillator.start();
-                oscillator.stop(context.currentTime + 8);
+                oscillator.stop(context.currentTime + 22);
                 status.textContent = 'Playing the local test tone...';
             } catch {
                 if (context) context.close();
@@ -230,8 +231,17 @@ public partial class WebViewAudioDiagnosticWindow : Window
                 MeasureAsync("Host", hostSource, token),
                 MeasureAsync("Browser", browserSource, token));
             if (closed) return;
-            string result = string.Join(Environment.NewLine, results) +
-                Environment.NewLine + $"Browser playing: {browser.IsDocumentPlayingAudio}.";
+            string result = string.Join(Environment.NewLine, results);
+            ResultText.Text = result + Environment.NewLine + "Comparing local mixer volume…";
+            // GetProcessInfos is scoped to the isolated test profile. The
+            // desktop host and unrelated browser instances must not be changed.
+            var pids = browser.Environment.GetProcessInfos()
+                .Select(x => checked((uint)x.ProcessId)).ToHashSet();
+            pids.Add(browser.BrowserProcessId);
+            pids.Remove((uint)process.Id);
+            string comparison = await LocalVolumeDiagnostic.RunAsync(browserSource, pids, token);
+            if (closed) return;
+            result += Environment.NewLine + comparison;
             DiagnosticLog.Write("Window audio test", result);
             ResultText.Text = result;
         }
@@ -246,6 +256,7 @@ public partial class WebViewAudioDiagnosticWindow : Window
             cancel.Dispose();
             measuring = false;
             if (!closed) PlayToneButton.IsEnabled = pageReady && !startingTone && !browser.IsDocumentPlayingAudio;
+            if (closeRequested && !closed) _ = Dispatcher.BeginInvoke(new Action(Close));
         }
     }
 
@@ -292,6 +303,18 @@ public partial class WebViewAudioDiagnosticWindow : Window
                 cancel.Dispose();
             }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
+    }
+
+    private void Window_Closing(object? sender, CancelEventArgs e)
+    {
+        // Keep the diagnostic browser alive until the temporary session
+        // changes have been restored, including on Alt+F4.
+        if (!measuring) return;
+        e.Cancel = true;
+        closeRequested = true;
+        PlayToneButton.IsEnabled = false;
+        activeMeasurement?.Cancel();
+        ResultText.Text = "Stopping test and restoring local volume…";
     }
 
     private void Window_Closed(object? sender, EventArgs e)

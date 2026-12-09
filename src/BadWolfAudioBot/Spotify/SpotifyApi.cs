@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -6,9 +7,10 @@ using System.Text.Json;
 
 namespace BadWolfAudioBot.Spotify;
 
-internal sealed class SpotifyException(string message, HttpStatusCode? statusCode = null) : Exception(message)
+internal sealed class SpotifyException(string message, HttpStatusCode? statusCode = null, TimeSpan? retryAfter = null) : Exception(message)
 {
     internal HttpStatusCode? StatusCode { get; } = statusCode;
+    internal TimeSpan? RetryAfter { get; } = retryAfter;
 }
 
 internal sealed record SpotifyDevice(string Id, string Name, bool Active, string? Type = null)
@@ -40,6 +42,93 @@ internal static class SpotifyDeviceSelection
 internal sealed record SpotifyTrack(string Uri, string Name, string Artists)
 {
     public string Label => string.IsNullOrEmpty(Artists) ? Name : $"{Name} — {Artists}";
+    internal string ArtistFirstLabel => string.IsNullOrWhiteSpace(Artists) ? Name : $"{Artists} — {Name}";
+}
+
+// A snapshot of actual Spotify playback, not the last requested track.
+// Unknown progress/duration remain unknown rather than being fabricated.
+internal sealed record SpotifyPlayback(SpotifyTrack? Track, bool Playing, int? ProgressMs, int? DurationMs)
+{
+    internal static SpotifyPlayback Empty { get; } = new(null, false, null, null);
+
+    internal string? Nickname => Track is null ? null : LimitText(Track.ArtistFirstLabel, 32);
+    internal string? Activity => Track is null ? null :
+        LimitText((Playing ? "" : "Paused: ") + Track.ArtistFirstLabel, 128);
+
+    internal string Describe()
+    {
+        if (Track is null) return "No current Spotify track on the selected device.";
+        string state = Playing ? "▶ Playing" : "⏸ Paused";
+        if (ProgressMs is not int progress || DurationMs is not int duration || duration <= 0)
+            return $"{state}: {Track.ArtistFirstLabel}\nPlayback progress unavailable.";
+        progress = Math.Clamp(progress, 0, duration);
+        int filled = Math.Clamp((int)(10.0 * progress / duration), 0, 10);
+        string bar = new string('━', filled) + new string('─', 10 - filled);
+        return $"{state}: {Track.ArtistFirstLabel}\n{bar}  {FormatTime(progress)} / {FormatTime(duration)}";
+    }
+
+    private static string FormatTime(int milliseconds)
+    {
+        var time = TimeSpan.FromMilliseconds(milliseconds);
+        return time.TotalHours >= 1 ? $"{(int)time.TotalHours}:{time.Minutes:00}:{time.Seconds:00}" :
+            $"{time.Minutes:00}:{time.Seconds:00}";
+    }
+
+    // Keep a conservative UTF-16 limit without splitting a surrogate pair,
+    // combining sequence or emoji grapheme. Discord names are single-line.
+    internal static string LimitText(string value, int limit)
+    {
+        string clean = string.Join(" ", value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (clean.Length == 0) clean = "Unknown track";
+        if (clean.Length <= limit) return clean;
+        var elements = StringInfo.GetTextElementEnumerator(clean);
+        int end = 0;
+        while (elements.MoveNext())
+        {
+            int next = elements.ElementIndex + elements.GetTextElement().Length;
+            if (next >= limit) break;
+            end = next;
+        }
+        return clean[..end].TrimEnd() + "…";
+    }
+}
+
+internal static class SpotifyTrackLink
+{
+    internal static bool IsTrackId(string id) =>
+        id.Length == 22 && id.All(c => char.IsAsciiLetterOrDigit(c));
+
+    internal static bool TryGetTrackId(string input, out string id)
+    {
+        id = "";
+        input = input.Trim();
+        const string prefix = "spotify:track:";
+        if (input.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            string value = input[prefix.Length..];
+            if (!IsTrackId(value)) return false;
+            id = value;
+            return true;
+        }
+        if (input.StartsWith("open.spotify.com/", StringComparison.OrdinalIgnoreCase))
+            input = "https://" + input;
+        if (!System.Uri.TryCreate(input, UriKind.Absolute, out var url) ||
+            url.Scheme != "https" || !url.IsDefaultPort || url.UserInfo.Length != 0 ||
+            !string.Equals(url.Host, "open.spotify.com", StringComparison.OrdinalIgnoreCase))
+            return false;
+        string[] parts = url.AbsolutePath.Trim('/').Split('/');
+        if (parts.Length == 3 && parts[0].StartsWith("intl-", StringComparison.Ordinal))
+            parts = parts[1..];
+        if (parts.Length != 2 || parts[0] != "track" || !IsTrackId(parts[1])) return false;
+        id = parts[1];
+        return true;
+    }
+
+    internal static bool LooksLikeLink(string input) =>
+        input.StartsWith("spotify:", StringComparison.OrdinalIgnoreCase) ||
+        input.Contains("://", StringComparison.Ordinal) ||
+        input.StartsWith("open.spotify.com/", StringComparison.OrdinalIgnoreCase) ||
+        input.StartsWith("spotify.link/", StringComparison.OrdinalIgnoreCase);
 }
 
 internal enum PlaybackCommand { Resume, Pause, Previous, Next }
@@ -185,6 +274,7 @@ internal sealed class SpotifyApi
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             if (body is not null) request.Content = JsonContent.Create(body);
             string endpoint = path.Split('?')[0];
+            if (endpoint.StartsWith("tracks/", StringComparison.Ordinal)) endpoint = "tracks/{id}";
             HttpResponseMessage response;
             try { response = await http.SendAsync(request, ct); }
             catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
@@ -216,7 +306,7 @@ internal sealed class SpotifyApi
         {
             case 400: return new SpotifyException("Spotify rejected the request. Check the Client ID, redirect URI and selected track.");
             case 401: return new SpotifyException("Spotify authorization failed. Forget the account and connect again.");
-            case 403: return new SpotifyException("Spotify refused access. Check Premium, the app allowlist, granted permissions and device restrictions.");
+            case 403: return new SpotifyException("Spotify refused access. Check Premium, the app allowlist, granted permissions and device restrictions.", HttpStatusCode.Forbidden);
             case 404: return new SpotifyException("Spotify device is unavailable.", HttpStatusCode.NotFound);
             case 429:
                 JsonDocument? own = null;
@@ -227,13 +317,16 @@ internal sealed class SpotifyApi
                     if (json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("error", out var error))
                         reason ??= String(error, "reason");
                     if (reason == "QUOTA_EXCEEDED")
-                        return new SpotifyException("Spotify development quota exceeded. Try again when the quota resets.");
+                        return new SpotifyException("Spotify development quota exceeded. Try again when the quota resets.",
+                            HttpStatusCode.TooManyRequests, response.Headers.RetryAfter?.Delta ?? TimeSpan.FromMinutes(10));
                 }
                 catch (JsonException) { }
                 finally { own?.Dispose(); }
                 string retry = response.Headers.RetryAfter?.Delta is TimeSpan delay
                     ? $" Retry after {Math.Ceiling(delay.TotalSeconds)} seconds." : " Try again later.";
-                return new SpotifyException("Spotify rate limit reached." + retry);
+                return new SpotifyException("Spotify rate limit reached." + retry, HttpStatusCode.TooManyRequests,
+                    response.Headers.RetryAfter?.Delta ?? (response.Headers.RetryAfter?.Date is DateTimeOffset retryDate
+                        ? retryDate - DateTimeOffset.UtcNow : TimeSpan.FromMinutes(1)));
             default: return new SpotifyException($"Spotify returned HTTP {(int)response.StatusCode}.");
         }
     }
@@ -261,6 +354,49 @@ internal sealed class SpotifyApi
         else Log("Devices response has no valid devices array.");
         Log($"Controllable devices after filtering: {result.Count}.");
         return result;
+    }
+
+    internal async Task<SpotifyTrack?> ResolveTrackAsync(string input, CancellationToken ct)
+    {
+        input = input.Trim();
+        if (!SpotifyTrackLink.TryGetTrackId(input, out string id))
+        {
+            if (SpotifyTrackLink.LooksLikeLink(input))
+                throw new SpotifyException("Use a direct Spotify track link (open.spotify.com/track/...) or spotify:track: URI, not an album, playlist or shortened link.");
+            return await SearchFirstAsync(input, ct);
+        }
+
+        try
+        {
+            using var response = await SendAsync(HttpMethod.Get, "tracks/" + id, null, ct);
+            using var json = await ReadJsonAsync(response, ct);
+            var item = json.RootElement;
+            if (item.ValueKind == JsonValueKind.Object &&
+                item.TryGetProperty("is_playable", out var playable) && playable.ValueKind == JsonValueKind.False)
+                throw new SpotifyException("The linked track is not playable on your account.");
+            var track = ParseTrack(item) ?? throw new SpotifyException("Spotify returned an invalid track.");
+            return track with { Uri = "spotify:track:" + id };
+        }
+        catch (SpotifyException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw new SpotifyException("The linked Spotify track was not found.");
+        }
+    }
+
+    internal async Task SaveTrackAsync(SpotifyTrack track, CancellationToken ct)
+    {
+        if (!track.Uri.StartsWith("spotify:track:", StringComparison.Ordinal) ||
+            !SpotifyTrackLink.TryGetTrackId(track.Uri, out _))
+            throw new SpotifyException("Only a Spotify catalog track can be saved to Liked Songs.");
+        try
+        {
+            using var response = await SendAsync(HttpMethod.Put,
+                "me/library?uris=" + Uri.EscapeDataString(track.Uri), null, ct);
+        }
+        catch (SpotifyException ex) when (ex.StatusCode == HttpStatusCode.Forbidden)
+        {
+            throw new SpotifyException("Spotify refused to save the track. Forget account and Connect Spotify again to grant the Liked Songs permission (user-library-modify). If it still fails, check your Spotify app permissions.", HttpStatusCode.Forbidden);
+        }
     }
 
     internal async Task<SpotifyTrack?> SearchFirstAsync(string query, CancellationToken ct)
@@ -347,21 +483,32 @@ internal sealed class SpotifyApi
         return name;
     }
 
-    internal async Task<(SpotifyTrack? Track, bool Playing)> GetPlaybackAsync(CancellationToken ct)
+    internal async Task<SpotifyPlayback> GetPlaybackAsync(CancellationToken ct, string? expectedDeviceId = null,
+        bool ignoreOtherDevice = false, bool logPlayback = true)
     {
         using var response = await SendAsync(HttpMethod.Get, "me/player", null, ct);
         if (response.StatusCode == HttpStatusCode.NoContent)
         {
-            Log("Current playback: no active playback (204).");
-            return (null, false);
+            if (logPlayback) Log("Current playback: no active playback (204).");
+            return SpotifyPlayback.Empty;
         }
         using var json = await ReadJsonAsync(response, ct);
         var root = json.RootElement;
-        Log($"Current playback: is_playing={Flag(root, "is_playing")}; " +
+        if (logPlayback) Log($"Current playback: is_playing={Flag(root, "is_playing")}; " +
             (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("device", out var device) &&
                 device.ValueKind == JsonValueKind.Object ? DescribeDevice(device) : "no device returned") + ".");
+        if (expectedDeviceId is not null &&
+            (!root.TryGetProperty("device", out var activeDevice) ||
+             String(activeDevice, "id") != expectedDeviceId))
+        {
+            if (ignoreOtherDevice) return SpotifyPlayback.Empty;
+            throw new SpotifyException("The current track belongs to another Spotify Connect device. Select the intended device and start playback there.");
+        }
         var track = root.TryGetProperty("item", out var item) ? ParseTrack(item) : null;
-        return (track, True(root, "is_playing"));
+        // Preserve the reported playback flag even for non-track/unknown media.
+        // Metadata consumers still clear the Discord display when Track is null.
+        return new(track, True(root, "is_playing"), NonNegativeInt(root, "progress_ms"),
+            track is null ? null : NonNegativeInt(item, "duration_ms"));
     }
 
     private static SpotifyTrack? ParseTrack(JsonElement item)
@@ -373,6 +520,10 @@ internal sealed class SpotifyApi
             : "";
         return new(uri, String(item, "name") ?? "Unknown track", artists);
     }
+
+    private static int? NonNegativeInt(JsonElement item, string name) =>
+        item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value) &&
+        value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number) && number >= 0 ? number : null;
 
     private static string? String(JsonElement item, string name) =>
         item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String

@@ -36,7 +36,7 @@ internal static class Program
         const string dummy = "non-secret-ui-smoke-test-token";
         try
         {
-            store.Save(new AppSettings { DarkTheme = true, ProtectedBotToken = SettingsStore.ProtectToken(dummy), VolumePercent = 24 });
+            store.Save(new AppSettings { DarkTheme = true, ProtectedBotToken = SettingsStore.ProtectToken(dummy), VolumePercent = 24, LocalVolumePercent = 17 });
             var app = new App();
             app.InitializeComponent();
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -44,13 +44,16 @@ internal static class Program
             const string clientId = "0123456789abcdef0123456789abcdef";
             spotifyStore.Save(new BadWolfAudioBot.Spotify.ControllerSettings { ClientId = clientId, DarkTheme = false });
             var window = new MainWindow(store, spotifyStore);
+            Check(Find<CheckBox>(window, "DiscordCommandsEnabled").IsChecked == false,
+                "remote playback permission is off at launch");
+            CheckDiscordCommands();
             var password = Find<PasswordBox>(window, "TokenBox");
             var toggle = Find<Button>(window, "ThemeToggle");
             var source = Find<ComboBox>(window, "SourceBox");
             var slider = Find<Slider>(window, "VolumeSlider");
             var level = Find<ProgressBar>(window, "LevelBar");
 
-            Check(typeof(MainWindow).Assembly.GetName().Version?.ToString(3) == "0.3.0",
+            Check(typeof(MainWindow).Assembly.GetName().Version?.ToString(3) == "0.4.0",
                 "application assembly version");
             Check(window.Icon is BitmapSource { PixelWidth: >= 16, PixelHeight: >= 16 },
                 "custom WPF window icon loaded");
@@ -77,6 +80,24 @@ internal static class Program
             Check(password.Password == dummy, "saved token loaded into password field");
             Check(slider.Value == 24 && Find<TextBlock>(window, "VolumeText").Text == "24%",
                 "saved volume loaded into slider and label");
+            var localSlider = Find<Slider>(window, "LocalVolumeSlider");
+            Check(localSlider.Value == 17 && Find<TextBlock>(window, "LocalVolumeText").Text == "17%",
+                "local monitoring gain loaded separately");
+            Check(window.ApplyStreamVolumeCommand(new(ChatPlaybackAction.Volume, Level: 35)).Contains("35%") &&
+                slider.Value == 35 && localSlider.Value == 17, "Discord volume updates only streaming slider");
+            Check(window.ApplyStreamVolumeCommand(new(ChatPlaybackAction.Volume)).Contains("35%") && slider.Value == 35,
+                "Discord volume query does not change gain");
+            Check(window.ApplyStreamVolumeCommand(new(ChatPlaybackAction.VolumeUp)).Contains("45%") &&
+                window.ApplyStreamVolumeCommand(new(ChatPlaybackAction.VolumeDown)).Contains("35%") &&
+                localSlider.Value == 17, "Discord volume adjustments independent of local gain");
+            slider.Value = 24;
+            var cable = new AudioSource("Cable", "cable");
+            var speakers = new AudioSource("Headphones", "headphones");
+            Check(LocalAudioMonitor.IsValid(cable, speakers) &&
+                !LocalAudioMonitor.IsValid(cable, cable) &&
+                !LocalAudioMonitor.IsValid(cable, new AudioSource("Same", "CABLE")) &&
+                !LocalAudioMonitor.IsValid(new AudioSource("Window", null), speakers) &&
+                !LocalAudioMonitor.IsValid(cable, null), "local monitor rejects invalid or same endpoint");
             CheckSourceSelection();
             Check(ColorOf(window.Background) == Color.FromRgb(0x10, 0x17, 0x22), "saved dark theme loaded");
             Check(!Find<Button>(window, "StartButton").IsEnabled, "start disabled offline");
@@ -99,17 +120,45 @@ internal static class Program
             var identity = Find<FrameworkElement>(window, "AppIdentity");
             var header = Find<FrameworkElement>(window, "CompactHeader");
             var version = Find<TextBlock>(window, "VersionText");
-            Check(ReferenceEquals(identity.Parent, headerTabs.Parent) &&
-                ReferenceEquals(toggle.Parent, headerTabs.Parent), "identity, tabs and theme switch share one header row");
-            Check(header.ActualHeight <= 48 && version.Text == "v0.3.0", "compact header and updated version visible");
+            var start = Find<Button>(window, "StartButton");
+            var stop = Find<Button>(window, "StopButton");
+            var streamControls = Find<FrameworkElement>(window, "StreamControls");
             var root = (FrameworkElement)window.Content;
-            root.Measure(new Size(580, 600));
-            root.Arrange(new Rect(0, 0, 580, 600));
-            root.UpdateLayout();
-            Check(headerTabs.ActualWidth >= 192 &&
-                identity.TranslatePoint(new Point(identity.ActualWidth, 0), header).X <= headerTabs.TranslatePoint(new Point(), header).X &&
-                headerTabs.TranslatePoint(new Point(headerTabs.ActualWidth, 0), header).X <= toggle.TranslatePoint(new Point(), header).X,
-                "compact header fits the minimum window width without overlapping");
+            void LayoutAt(double width)
+            {
+                root.Measure(new Size(width, 600));
+                root.Arrange(new Rect(0, 0, width, 600));
+                root.UpdateLayout();
+            }
+            Rect HeaderBounds(FrameworkElement element) =>
+                new Rect(element.TranslatePoint(new Point(), header), new Size(element.ActualWidth, element.ActualHeight));
+            void CheckHeaderBounds()
+            {
+                var elements = new FrameworkElement[] { identity, headerTabs, start, stop, toggle };
+                var bounds = elements.Select(HeaderBounds).ToArray();
+                var area = new Rect(0, 0, header.ActualWidth, header.ActualHeight);
+                Check(bounds.All(b => b.Width > 0 && b.Height > 0 && area.Contains(b)),
+                    "all header controls fit within the header");
+                for (int i = 0; i < bounds.Length; i++)
+                    for (int j = i + 1; j < bounds.Length; j++)
+                    {
+                        var intersection = Rect.Intersect(bounds[i], bounds[j]);
+                        Check(intersection.IsEmpty || intersection.Width < 0.1 || intersection.Height < 0.1,
+                            "header controls do not overlap");
+                    }
+            }
+            LayoutAt(1000);
+            Check(ReferenceEquals(start.Parent, streamControls) && ReferenceEquals(stop.Parent, streamControls),
+                "streaming controls belong to the common header");
+            Check(header.ActualHeight <= 48 && version.Text == "v0.4.0", "single compact header row at normal width");
+            CheckHeaderBounds();
+            LayoutAt(580);
+            Check(headerTabs.ActualWidth >= 192 && header.ActualHeight > 48 &&
+                HeaderBounds(start).Top >= HeaderBounds(headerTabs).Bottom - 0.1,
+                "streaming controls wrap beneath tabs at minimum width");
+            CheckHeaderBounds();
+            LayoutAt(1000);
+            Check(header.ActualHeight <= 48, "header returns to one row after enlarging the window");
             ApplyLayout(window);
             foreach (var control in new Control[] { password, source, slider, level, toggle })
                 control.ApplyTemplate();
@@ -123,12 +172,16 @@ internal static class Program
             Check(!store.Load().DarkTheme && ColorOf(window.Background) == Color.FromRgb(0xF3, 0xF5, 0xF9),
                 "light theme applied and saved");
             Check(ColorOf(password.Foreground) == Color.FromRgb(0x18, 0x23, 0x38), "password text updates to light palette");
+            Check(ColorOf(Find<CheckBox>(window, "DiscordCommandsEnabled").Foreground) == Color.FromRgb(0x18, 0x23, 0x38),
+                "checkbox follows light theme");
             Check(SettingsStore.ReadToken(store.Load()) == dummy, "theme switch preserves saved credential");
 
             toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             ApplyLayout(window);
             Check(store.Load().DarkTheme && ColorOf(password.Foreground) == Color.FromRgb(0xE8, 0xED, 0xF6),
                 "dark theme reapplied to controls");
+            Check(ColorOf(Find<CheckBox>(window, "LocalMonitorEnabled").Foreground) == Color.FromRgb(0xE8, 0xED, 0xF6),
+                "monitor checkbox follows dark theme");
             var tabs = Find<TabControl>(window, "MainTabs");
             Check(tabs.Items.Count == 2 && ((TabItem)tabs.Items[0]).Header.Equals("Audio relay")
                 && ((TabItem)tabs.Items[1]).Header.Equals("Spotify"), "one window with exactly two tabs");
@@ -176,6 +229,36 @@ internal static class Program
             ApplyLayout(window);
             Check(transport.Visibility == Visibility.Visible && transport.ActualHeight > 0,
                 "playback toolbar has layout space with settings expanded");
+            var accountCard = (Border)spotify.FindName("SpotifyAccountCard");
+            var deviceCard = (Border)spotify.FindName("SpotifyDeviceCard");
+            var apiColumns = (Grid)spotify.FindName("ApiSettingsColumns");
+            var connectButton = (Button)spotify.FindName("ConnectButton");
+            var forgetButton = (Button)spotify.FindName("ForgetButton");
+            var refreshButton = (Button)spotify.FindName("RefreshButton");
+            Check(ReferenceEquals(accountCard.Parent, apiColumns) && ReferenceEquals(deviceCard.Parent, apiColumns) &&
+                Grid.GetColumn(accountCard) == 0 && Grid.GetColumn(deviceCard) == 2,
+                "Spotify account and Connect device occupy separate columns");
+            foreach (double width in new[] { 1000d, 750d, 580d })
+            {
+                LayoutAt(width);
+                Point accountOrigin = accountCard.TranslatePoint(new Point(), apiColumns);
+                Point deviceOrigin = deviceCard.TranslatePoint(new Point(), apiColumns);
+                Check(accountCard.ActualWidth > deviceCard.ActualWidth && deviceCard.ActualWidth > 0 &&
+                    Math.Abs(accountOrigin.Y - deviceOrigin.Y) < 1 &&
+                    accountOrigin.X + accountCard.ActualWidth <= deviceOrigin.X &&
+                    deviceOrigin.X + deviceCard.ActualWidth <= apiColumns.ActualWidth + 1,
+                    "both API cards align side by side within the available width: " + width);
+                bool FitsHorizontally(FrameworkElement element, Border card)
+                {
+                    Point position = element.TranslatePoint(new Point(), card);
+                    return element.ActualWidth > 0 && position.X >= -1 &&
+                        position.X + element.ActualWidth <= card.ActualWidth + 1;
+                }
+                Check(FitsHorizontally(spotifyId, accountCard) && FitsHorizontally(connectButton, accountCard) &&
+                    FitsHorizontally(forgetButton, accountCard) && FitsHorizontally(connectDevices, deviceCard) &&
+                    FitsHorizontally(refreshButton, deviceCard),
+                    "all Spotify settings inputs and buttons fit their columns: " + width);
+            }
             apiSettings.IsExpanded = false;
             ApplyLayout(window);
             Check(spotifyId.Text == clientId, "existing Spotify settings loaded inside main window");
@@ -186,7 +269,9 @@ internal static class Program
             ApplyLayout(window);
             Check(ColorOf(spotifyId.Foreground) == Color.FromRgb(0x18, 0x23, 0x38), "Spotify follows global light theme");
             Check(spotifyStore.Load().ClientId == clientId, "theme change preserves Spotify settings");
-            Check(Find<Button>(window, "StopButton").Visibility == Visibility.Visible, "global stop control remains visible on Spotify tab");
+            Check(start.Visibility == Visibility.Visible && stop.Visibility == Visibility.Visible &&
+                start.ActualHeight > 0 && stop.ActualHeight > 0 && !start.IsEnabled && !stop.IsEnabled,
+                "both global streaming controls remain visible and disabled offline on Spotify tab");
             tabs.SelectedIndex = 0;
             ApplyLayout(window);
             Check(password.Password == dummy && slider.Value == 42, "audio tab state retained");
@@ -195,17 +280,26 @@ internal static class Program
             Check(ReferenceEquals(host.Content, spotify) && query.Text == "test query" && ReferenceEquals(browser, spotify.FindName("SpotifyBrowser")), "Spotify panel, browser and query retained across tabs");
             tabs.SelectedIndex = 0;
             ApplyLayout(window);
+            Find<CheckBox>(window, "DiscordCommandsEnabled").IsChecked = true;
+            localSlider.Value = 23;
             CloseAndPump(window);
+            Check(store.Load().DiscordCommandsEnabled && store.Load().LocalVolumePercent == 23,
+                "persist remote-command permission and local volume");
             Check(store.Load().VolumePercent == 42 && SettingsStore.ReadToken(store.Load()) == dummy &&
                 !store.Load().DarkTheme, "closing saves final volume and preserves token and theme");
 
             var reopened = new MainWindow(store, spotifyStore);
+            Check(Find<CheckBox>(reopened, "DiscordCommandsEnabled").IsChecked == true &&
+                Find<Slider>(reopened, "LocalVolumeSlider").Value == 23,
+                "restart restores remote-command permission and local gain");
             Check(Find<Slider>(reopened, "VolumeSlider").Value == 42 &&
                 Find<TextBlock>(reopened, "VolumeText").Text == "42%", "restart restores final volume");
             Find<Slider>(reopened, "VolumeSlider").Value = 0;
             Find<Button>(reopened, "ForgetTokenButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(Find<PasswordBox>(reopened, "TokenBox").Password.Length == 0 &&
-                SettingsStore.ReadToken(store.Load()) is null, "forget removes saved token and clears field");
+                SettingsStore.ReadToken(store.Load()) is null &&
+                Find<CheckBox>(reopened, "DiscordCommandsEnabled").IsChecked == false &&
+                !store.Load().DiscordCommandsEnabled, "forget removes saved token and remote permission");
             CloseAndPump(reopened);
             var muted = new MainWindow(store, spotifyStore);
             Check(Find<Slider>(muted, "VolumeSlider").Value == 0 &&
@@ -263,6 +357,100 @@ internal static class Program
 
     // Real main-window startup with a hidden WebView2 and fake personal API.
     // The local page and isolated profile do not contact Spotify.
+    private static void CheckDiscordCommands()
+    {
+        var builders = DiscordPlaybackCommands.BuildCommands();
+        Check(builders.Select(x => x.Name).SequenceEqual(new[] { "play", "like", "nowplaying", "stop", "pause", "resume", "next", "prev", "volume", "volumeup", "volumedown" }),
+            "all eleven Discord slash commands");
+        Check(builders[0].Options.Count == 1 && builders[0].Options[0].Name == "song" &&
+            builders[0].Options[0].IsRequired == true && builders[0].Options[0].MaxLength == 500,
+            "required song argument");
+        foreach (var builder in builders) _ = builder.Build();
+        Check(DiscordPlaybackCommands.TryParse("like", null, out var like) &&
+            like == new ChatPlaybackRequest(ChatPlaybackAction.Like), "parse like command");
+        Check(DiscordPlaybackCommands.TryParse("nowplaying", null, out var now) &&
+            now == new ChatPlaybackRequest(ChatPlaybackAction.NowPlaying), "parse nowplaying command");
+        CheckNowPlayingPresentation();
+        Check(DiscordPlaybackCommands.TryParse("volume", null, 0, out var mute) && mute!.Level == 0 &&
+            DiscordPlaybackCommands.TryParse("volume", null, 100, out var full) && full!.Level == 100 &&
+            DiscordPlaybackCommands.TryParse("volume", null, out var query) && query!.Level is null &&
+            !DiscordPlaybackCommands.TryParse("volume", null, -1, out _) &&
+            !DiscordPlaybackCommands.TryParse("volume", null, 101, out _),
+            "volume command validates range and supports query");
+        Check(DiscordPlaybackCommands.ResolveVolume(new(ChatPlaybackAction.VolumeUp), 95) == 100 &&
+            DiscordPlaybackCommands.ResolveVolume(new(ChatPlaybackAction.VolumeDown), 5) == 0,
+            "relative volume commands clamp to valid limits");
+        Check(DiscordPlaybackCommands.TryParse("play", "  Artist - Track  ", out var play) &&
+            play == new ChatPlaybackRequest(ChatPlaybackAction.Play, "Artist - Track"), "parse song request");
+        Check(!DiscordPlaybackCommands.TryParse("play", "   ", out _) &&
+            !DiscordPlaybackCommands.TryParse("play", new string('a', 501), out _) &&
+            !DiscordPlaybackCommands.TryParse("unknown", null, out _), "reject invalid command input");
+        Check(ChatPlaybackAccess.IsAllowed(true, true, 1, 1, 2, 2, 2, false), "same live channel permitted");
+        Check(!ChatPlaybackAccess.IsAllowed(false, true, 1, 1, 2, 2, 2, false) &&
+            !ChatPlaybackAccess.IsAllowed(true, false, 1, 1, 2, 2, 2, false) &&
+            !ChatPlaybackAccess.IsAllowed(true, true, 1, 3, 2, 2, 2, false) &&
+            !ChatPlaybackAccess.IsAllowed(true, true, 1, 1, 2, 2, 3, false) &&
+            !ChatPlaybackAccess.IsAllowed(true, true, 1, 1, 2, 3, 2, false) &&
+            !ChatPlaybackAccess.IsAllowed(true, true, 1, null, 2, 2, 2, false) &&
+            !ChatPlaybackAccess.IsAllowed(true, true, 1, 1, 2, 2, 2, true) &&
+            !ChatPlaybackAccess.IsAllowed(true, true, 1, 1, null, null, null, false),
+            "deny disabled, offline, different guild/channel, DM, bot and missing voice state");
+    }
+
+    private static void CheckNowPlayingPresentation()
+    {
+        var nicknames = new List<string?>();
+        var activities = new List<string?>();
+        bool permission = true, failRestore = false;
+        var presentation = new DiscordNowPlaying("Original",
+            (name, _) =>
+            {
+                if (failRestore && name == "Original") throw new InvalidOperationException();
+                nicknames.Add(name); return Task.CompletedTask;
+            },
+            name => { activities.Add(name); return Task.CompletedTask; },
+            () => permission, _ => { });
+        var track = new BadWolfAudioBot.Spotify.SpotifyTrack("spotify:track:test", "Song", "Artist");
+        var state = new BadWolfAudioBot.Spotify.SpotifyPlayback(track, true, 1000, 240000);
+        void Publish(BadWolfAudioBot.Spotify.SpotifyPlayback value) =>
+            presentation.PublishAsync(value, default).GetAwaiter().GetResult();
+        Publish(state);
+        Publish(state with { ProgressMs = 2000 });
+        Check(nicknames.SequenceEqual(new[] { "Artist — Song" }) &&
+            activities.SequenceEqual(new[] { "Artist — Song" }), "progress updates do not spam nickname or presence");
+        Publish(state with { Playing = false });
+        Check(nicknames.Count == 1 && activities.Last() == "Paused: Artist — Song", "pause changes only activity");
+        Publish(state with { Track = track with { Name = "Next song" } });
+        Check(nicknames.Last() == "Artist — Next song", "track change updates nickname");
+        failRestore = true;
+        presentation.RestoreAsync(default).GetAwaiter().GetResult();
+        Check(presentation.NeedsRestore && activities.Last() is null, "failed nickname restoration remains pending");
+        failRestore = false;
+        presentation.RestoreAsync(default).GetAwaiter().GetResult();
+        Check(!presentation.NeedsRestore && nicknames.Last() == "Original", "cleanup restores original nickname and clears activity");
+        permission = false;
+        Publish(state);
+        Check(nicknames.Last() == "Original" && activities.Last() == "Artist — Song",
+            "missing nickname permission does not prevent activity");
+        presentation.RestoreAsync(default).GetAwaiter().GetResult();
+        var withoutNickname = new DiscordNowPlaying(null,
+            (name, _) => { nicknames.Add(name); return Task.CompletedTask; },
+            _ => Task.CompletedTask, () => true, _ => { });
+        withoutNickname.PublishAsync(state, default).GetAwaiter().GetResult();
+        withoutNickname.RestoreAsync(default).GetAwaiter().GetResult();
+        Check(nicknames.Last() is null, "cleanup removes temporary nickname if the bot had none");
+        permission = true;
+        Publish(state);
+        Publish(BadWolfAudioBot.Spotify.SpotifyPlayback.Empty);
+        Check(nicknames.Last() == "Original" && activities.Last() is null && !presentation.NeedsRestore,
+            "no publishable track restores the original display");
+        using var ended = new CancellationTokenSource();
+        ended.Cancel();
+        int before = nicknames.Count;
+        presentation.PublishAsync(state, ended.Token).GetAwaiter().GetResult();
+        Check(nicknames.Count == before && !presentation.NeedsRestore, "ended voice session never publishes metadata");
+    }
+
     private static void RunStartupSpotifyTest()
     {
         string directory = Path.Combine(Path.GetTempPath(), "BadWolfAudioBot.UiTests", Guid.NewGuid().ToString("N"));
@@ -310,6 +498,61 @@ internal static class Program
                 "dispatcher remains responsive after switching tabs");
             Check(handler.Tokens == 1 && handler.Devices == 2 && handler.Playback == 1 && handler.Profiles == 1,
                 "switching tabs does not trigger duplicate refresh");
+
+            string Execute(ChatPlaybackAction action, string? song = null, Func<bool>? allowed = null,
+                CancellationToken token = default)
+            {
+                var task = spotify.ExecuteChatCommandAsync(new(action, song), allowed ?? (() => true), token);
+                PumpUntil(() => task.IsCompleted, TimeSpan.FromSeconds(10), "Discord command completes: " + action);
+                return task.GetAwaiter().GetResult();
+            }
+            Check(Execute(ChatPlaybackAction.Play, "Artist - Track").Contains("Test track") &&
+                handler.LastWrite == "play" && handler.LastBody.Contains("spotify:track:test"),
+                "remote play searches and sends the first result to the selected device");
+            foreach (var (action, endpoint) in new[]
+            {
+                (ChatPlaybackAction.Stop, "pause"), (ChatPlaybackAction.Pause, "pause"),
+                (ChatPlaybackAction.Resume, "play"), (ChatPlaybackAction.Next, "next"),
+                (ChatPlaybackAction.Previous, "previous")
+            })
+            {
+                string result = Execute(action);
+                Check(handler.LastWrite == endpoint && !result.Contains("failed"),
+                    "remote " + action + " uses the existing playback API");
+            }
+            Check(Execute(ChatPlaybackAction.Play, "https://open.spotify.com/track/0123456789ABCDEFGHIJKL?si=test").Contains("Linked track") &&
+                handler.LastWrite == "play" && handler.LastBody.Contains("spotify:track:0123456789ABCDEFGHIJKL"),
+                "remote play resolves direct track link");
+            handler.CurrentTrack = true;
+            int writesBeforeNowPlaying = handler.Writes;
+            string nowPlaying = Execute(ChatPlaybackAction.NowPlaying);
+            Check(nowPlaying.Contains("Linked track") && nowPlaying.Contains("01:37 / 04:32") &&
+                handler.Writes == writesBeforeNowPlaying && handler.Likes == 0, "nowplaying reports actual progress without writing");
+            Check(Execute(ChatPlaybackAction.Like).Contains("Saved to Liked Songs: Linked track") && handler.Likes == 1,
+                "remote like saves the actual selected device track");
+            handler.OnPlayback = () => handler.CurrentTrack = false;
+            handler.CurrentTrack = false;
+            Check(Execute(ChatPlaybackAction.Like).Contains("No current Spotify track") && handler.Likes == 1,
+                "like without a current track makes no library write");
+            handler.OnPlayback = null;
+            handler.CurrentTrack = true;
+            bool likeAllowed = true;
+            handler.OnPlayback = () => likeAllowed = false;
+            Check(Execute(ChatPlaybackAction.Like, allowed: () => likeAllowed).Contains("no longer allowed") &&
+                handler.Likes == 1, "permission revocation during playback lookup prevents library write");
+            handler.OnPlayback = null;
+            int writes = handler.Writes;
+            Check(Execute(ChatPlaybackAction.Play, "Artist - Track", () => false).Contains("not available") &&
+                handler.Writes == writes, "denied remote command sends nothing");
+            bool permission = true;
+            handler.OnSearch = () => permission = false;
+            Check(Execute(ChatPlaybackAction.Play, "Artist - Track", () => permission).Contains("no longer allowed") &&
+                handler.Writes == writes, "revocation during search prevents playback");
+            handler.OnSearch = null;
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            Check(Execute(ChatPlaybackAction.Next, token: cancelled.Token).Contains("not available") &&
+                handler.Writes == writes, "ended voice session prevents playback");
         }
         finally
         {
@@ -344,7 +587,11 @@ internal static class Program
 
     private sealed class StartupSpotifyHandler : HttpMessageHandler
     {
-        internal int Tokens, Devices, Playback, Profiles;
+        internal int Tokens, Devices, Playback, Profiles, Writes, Likes;
+        internal bool CurrentTrack;
+        internal Action? OnPlayback;
+        internal string LastWrite = "", LastBody = "";
+        internal Action? OnSearch;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -365,14 +612,44 @@ internal static class Program
                     break;
                 case "https://api.spotify.com/v1/me/player" when request.Method == HttpMethod.Get:
                     Playback++;
-                    status = HttpStatusCode.NoContent;
+                    OnPlayback?.Invoke();
+                    if (CurrentTrack)
+                        body = """{"is_playing":true,"progress_ms":97000,"device":{"id":"startup-edge"},"item":{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Linked track","duration_ms":272000}}""";
+                    else
+                    {
+                        status = HttpStatusCode.NoContent;
+                        body = "";
+                    }
+                    break;
+                case "https://api.spotify.com/v1/tracks/0123456789ABCDEFGHIJKL" when request.Method == HttpMethod.Get:
+                    body = """{"uri":"spotify:track:0123456789ABCDEFGHIJKL","name":"Linked track"}""";
+                    break;
+                case "https://api.spotify.com/v1/me/library?uris=spotify%3Atrack%3A0123456789ABCDEFGHIJKL" when request.Method == HttpMethod.Put:
+                    Likes++;
                     body = "";
                     break;
                 case "https://api.spotify.com/v1/me" when request.Method == HttpMethod.Get:
                     Profiles++;
                     body = """{"display_name":"Test account"}""";
                     break;
-                default: throw new InvalidOperationException("Unexpected startup API request: " + request.Method);
+                default:
+                    if (request.Method == HttpMethod.Get && url.StartsWith("https://api.spotify.com/v1/search?", StringComparison.Ordinal))
+                    {
+                        OnSearch?.Invoke();
+                        body = """{"tracks":{"items":[{"uri":"spotify:track:test","name":"Test track","artists":[{"name":"Test artist"}]}]}}""";
+                    }
+                    else if ((request.Method == HttpMethod.Put || request.Method == HttpMethod.Post) &&
+                        url.StartsWith("https://api.spotify.com/v1/me/player/", StringComparison.Ordinal) &&
+                        url.EndsWith("?device_id=startup-edge", StringComparison.Ordinal))
+                    {
+                        Writes++;
+                        LastWrite = request.RequestUri!.AbsolutePath.Split('/').Last();
+                        LastBody = request.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult() ?? "";
+                        status = HttpStatusCode.NoContent;
+                        body = "";
+                    }
+                    else throw new InvalidOperationException("Unexpected startup API request: " + request.Method);
+                    break;
             }
             return Task.FromResult(new HttpResponseMessage(status)
             {

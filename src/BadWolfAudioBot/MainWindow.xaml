@@ -42,20 +42,43 @@
                             <DockPanel LastChildFill="True">
                                 <Button x:Name="ThemeToggle" DockPanel.Dock="Right" Style="{StaticResource ThemeToggleButtonStyle}"
                                         Content="&#x263E; Dark" Click="ToggleTheme_Click" Margin="8,0,0,0"
-                                        VerticalAlignment="Center" ToolTip="Switch light/dark appearance"
+                                        VerticalAlignment="Top" ToolTip="Switch light/dark appearance"
                                         AutomationProperties.Name="Switch light/dark appearance"/>
-                                <StackPanel x:Name="AppIdentity" DockPanel.Dock="Left" Orientation="Horizontal"
-                                            VerticalAlignment="Center" Margin="0,0,16,0">
-                                    <TextBlock Text="BadWolfAudioBot" FontSize="16" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"
-                                               ToolTip="Windows audio relay and Spotify playback controls"/>
-                                    <Border Background="{DynamicResource VersionBrush}" CornerRadius="4" Padding="6,2"
-                                            Margin="7,0,0,0" VerticalAlignment="Center">
-                                        <TextBlock x:Name="VersionText" FontSize="11" Foreground="White" FontWeight="SemiBold"/>
-                                    </Border>
-                                </StackPanel>
-                                <TabPanel x:Name="HeaderTabs" IsItemsHost="True" KeyboardNavigation.TabIndex="0"
-                                          Background="Transparent" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                                <WrapPanel Orientation="Horizontal">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <StackPanel x:Name="AppIdentity" Orientation="Horizontal"
+                                                    VerticalAlignment="Center" Margin="0,0,16,0">
+                                            <TextBlock Text="BadWolfAudioBot" FontSize="16" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"
+                                                       ToolTip="Windows audio relay and Spotify playback controls"/>
+                                            <Border Background="{DynamicResource VersionBrush}" CornerRadius="4" Padding="6,2"
+                                                    Margin="7,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock x:Name="VersionText" FontSize="11" Foreground="White" FontWeight="SemiBold"/>
+                                            </Border>
+                                        </StackPanel>
+                                        <TabPanel x:Name="HeaderTabs" IsItemsHost="True" KeyboardNavigation.TabIndex="0"
+                                                  Background="Transparent" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <StackPanel x:Name="StreamControls" Orientation="Horizontal" VerticalAlignment="Center"
+                                                Margin="8,2,0,2">
+                                        <Button x:Name="StartButton" Style="{StaticResource PrimaryButtonStyle}" MinHeight="30"
+                                                Margin="0,0,6,0" Padding="9,4" Click="Start_Click" IsEnabled="False"
+                                                AutomationProperties.Name="Start streaming">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path Data="M 0,0 L 10,6 L 0,12 Z" Fill="White" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="Start streaming" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="StopButton" Style="{StaticResource DangerButtonStyle}" MinHeight="30"
+                                                Margin="0" Padding="9,4" Click="Stop_Click" IsEnabled="False"
+                                                AutomationProperties.Name="Stop streaming">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Border Background="{DynamicResource DangerBrush}" Width="10" Height="10" CornerRadius="1" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="Stop streaming" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                </WrapPanel>
                             </DockPanel>
                         </Border>
                         <Border Grid.Row="1" Background="{TemplateBinding Background}">
@@ -135,10 +158,15 @@
                                             Click="RefreshChannels_Click" ToolTip="Refresh servers and voice channels" AutomationProperties.Name="Refresh servers and voice channels">
                                         <Path Style="{StaticResource RefreshIconStyle}"/>
                                     </Button>
-                                    <ComboBox x:Name="ChannelBox" ItemTemplate="{StaticResource NameTemplate}" MinHeight="34" AutomationProperties.Name="Voice channel"/>
+                                    <ComboBox x:Name="ChannelBox" ItemTemplate="{StaticResource NameTemplate}" MinHeight="34" SelectionChanged="Channel_Changed" AutomationProperties.Name="Voice channel"/>
                                 </DockPanel>
                             </StackPanel>
                         </Grid>
+                        <CheckBox x:Name="DiscordCommandsEnabled" Content="Allow playback, library and volume commands from Discord"
+                                  IsChecked="False" Margin="0,10,0,4"
+                                  ToolTip="Allow members in the bot's active voice channel to control playback, save the current track to this Spotify account and change stream volume."/>
+                        <TextBlock x:Name="DiscordCommandsStatus" Text="Connect the bot to register playback and stream-volume commands."
+                                   Style="{StaticResource HintStyle}" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource CardStyle}" Padding="14,12">
@@ -159,13 +187,13 @@
                                     Click="RefreshSources_Click" ToolTip="Refresh audio sources" AutomationProperties.Name="Refresh audio sources">
                                 <Path Style="{StaticResource RefreshIconStyle}"/>
                             </Button>
-                            <ComboBox x:Name="SourceBox" ItemTemplate="{StaticResource SourceTemplate}" MinHeight="34" AutomationProperties.Name="Audio source"/>
+                            <ComboBox x:Name="SourceBox" ItemTemplate="{StaticResource SourceTemplate}" MinHeight="34" SelectionChanged="Source_Changed" AutomationProperties.Name="Audio source"/>
                         </DockPanel>
                         <TextBlock x:Name="SourceHint" Style="{StaticResource HintStyle}" Margin="0,6,0,12"/>
                         <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,10,0,0">
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="88"/>
+                                    <ColumnDefinition Width="110"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="52"/>
                                 </Grid.ColumnDefinitions>
@@ -173,7 +201,7 @@
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
-                                <TextBlock Text="Volume" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <TextBlock Text="Stream volume" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <Slider x:Name="VolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" Value="100"
                                         ValueChanged="Volume_Changed" AutomationProperties.Name="Streaming volume"/>
                                 <TextBlock x:Name="VolumeText" Grid.Column="2" Text="100%" TextAlignment="Right" VerticalAlignment="Center" FontWeight="SemiBold"/>
@@ -182,6 +210,29 @@
                                              Margin="0,5,0,0" VerticalAlignment="Center" AutomationProperties.Name="Audio signal level"/>
                             </Grid>
                         </Border>
+                        <StackPanel x:Name="LocalMonitorPanel" Margin="0,12,0,0" Visibility="Collapsed">
+                            <CheckBox x:Name="LocalMonitorEnabled" Content="Enable local monitoring" Margin="0,0,0,6"
+                                      Checked="MonitorSettings_Changed" Unchecked="MonitorSettings_Changed"
+                                      ToolTip="Play a separate copy of the captured output-device audio locally while streaming."/>
+                            <TextBlock Text="Local output device" Style="{StaticResource FieldLabelStyle}"/>
+                            <ComboBox x:Name="LocalOutputBox" ItemTemplate="{StaticResource SourceTemplate}" MinHeight="34"
+                                      SelectionChanged="LocalOutput_Changed" AutomationProperties.Name="Local output device"/>
+                            <Grid Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="110"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="52"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Local volume" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <Slider x:Name="LocalVolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" Value="0"
+                                        ValueChanged="LocalVolume_Changed" AutomationProperties.Name="Local monitoring volume"/>
+                                <TextBlock x:Name="LocalVolumeText" Grid.Column="2" Text="0%" TextAlignment="Right"
+                                           VerticalAlignment="Center" FontWeight="SemiBold"/>
+                            </Grid>
+                            <TextBlock x:Name="LocalMonitorHint" Style="{StaticResource HintStyle}" TextWrapping="Wrap" Margin="0,5,0,0"
+                                       Text="Use a dedicated virtual playback endpoint as the source, with a different physical output for monitoring."/>
+                            <TextBlock x:Name="LocalMonitorStatus" Style="{StaticResource HintStyle}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                        </StackPanel>
                     </StackPanel>
                 </Border>
             </StackPanel>
@@ -194,25 +245,6 @@
         <Border Grid.Row="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}"
                 BorderThickness="0,1,0,0" Padding="12,10">
             <StackPanel>
-                <Grid Margin="0,0,0,8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="8"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <Button x:Name="StartButton" Style="{StaticResource PrimaryButtonStyle}" MinHeight="38" Margin="0" Click="Start_Click">
-                        <StackPanel Orientation="Horizontal">
-                            <Path Data="M 0,0 L 10,6 L 0,12 Z" Fill="White" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                            <TextBlock Text="Start streaming" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
-                    <Button x:Name="StopButton" Grid.Column="2" Style="{StaticResource DangerButtonStyle}" MinHeight="38" Margin="0" Click="Stop_Click">
-                        <StackPanel Orientation="Horizontal">
-                            <Border Background="{DynamicResource DangerBrush}" Width="10" Height="10" CornerRadius="1" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                            <TextBlock Text="Stop streaming" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
-                </Grid>
                 <Border Background="{DynamicResource SubtleBrush}" CornerRadius="6" Padding="10,8">
                     <TextBlock x:Name="StatusText" Text="Not connected" TextWrapping="Wrap" FontSize="12"
                                MaxHeight="64" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
