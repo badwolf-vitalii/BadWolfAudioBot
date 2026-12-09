@@ -26,8 +26,7 @@
                              ToolTip="Enter a song, artist, direct Spotify track link or track URI. Authorize the API and choose a device."/>
                 </DockPanel>
                 <DockPanel Margin="0,5,0,0">
-                    <TextBlock x:Name="BrowserStatus" Text="Web player not loaded" Style="{StaticResource HintStyle}" VerticalAlignment="Center"/>
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                    <StackPanel x:Name="WebControls" DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button x:Name="ZoomOutButton" Content="−" Click="ZoomOut_Click" MinWidth="25" Padding="5,3"
                                 MinHeight="26" Margin="0,0,3,0" ToolTip="Zoom out (manual)" AutomationProperties.Name="Zoom out Spotify Web Player"/>
                         <Button x:Name="ZoomInButton" Content="+" Click="ZoomIn_Click" MinWidth="25" Padding="5,3"
@@ -37,6 +36,9 @@
                         <Button Content="Home" Click="OpenSpotify_Click" Padding="8,3" MinHeight="26" Margin="0,0,5,0" ToolTip="Open Spotify inside this window"/>
                         <Button Content="Reload" Click="ReloadBrowser_Click" Padding="8,3" MinHeight="26" Margin="0"/>
                     </StackPanel>
+                    <TextBlock x:Name="BrowserStatus" Text="Web player not loaded" Style="{StaticResource HintStyle}"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,6,0"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                 </DockPanel>
             </StackPanel>
         </Border>

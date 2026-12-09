@@ -13,12 +13,14 @@ internal sealed class TransportControlRegistry
     private readonly Dictionary<string, Entry> entries = new();
     private readonly TimeProvider clock;
 
-    private static readonly (string Label, string Id, ChatPlaybackAction Action, ButtonStyle Style, string Emoji)[] Buttons =
+    private static readonly (string Label, string Id, ChatPlaybackAction Action, ButtonStyle Style, string Emoji, int Row)[] Buttons =
     [
-        ("Prev", "prev", ChatPlaybackAction.Previous, ButtonStyle.Secondary, "⏮️"),
-        ("Next", "next", ChatPlaybackAction.Next, ButtonStyle.Secondary, "⏭️"),
-        ("Play", "play", ChatPlaybackAction.Resume, ButtonStyle.Success, "▶️"),
-        ("Pause", "pause", ChatPlaybackAction.Pause, ButtonStyle.Secondary, "⏸️")
+        ("Prev", "prev", ChatPlaybackAction.Previous, ButtonStyle.Secondary, "⏮️", 0),
+        ("Next", "next", ChatPlaybackAction.Next, ButtonStyle.Secondary, "⏭️", 0),
+        ("Play", "play", ChatPlaybackAction.Resume, ButtonStyle.Success, "▶️", 0),
+        ("Pause", "pause", ChatPlaybackAction.Pause, ButtonStyle.Secondary, "⏸️", 0),
+        ("Like", "like", ChatPlaybackAction.Like, ButtonStyle.Success, "❤️", 1),
+        ("Unlike", "unlike", ChatPlaybackAction.Unlike, ButtonStyle.Secondary, "💔", 1)
     ];
 
     private sealed record Entry(ulong UserId, ulong GuildId, DateTimeOffset ExpiresAt,
@@ -38,7 +40,7 @@ internal sealed class TransportControlRegistry
     {
         var builder = new ComponentBuilder();
         foreach (var button in Buttons)
-            builder.WithButton(button.Label, ButtonId(key, button.Id), button.Style, new Emoji(button.Emoji), row: 0);
+            builder.WithButton(button.Label, ButtonId(key, button.Id), button.Style, new Emoji(button.Emoji), row: button.Row);
         return builder.Build();
     }
 

@@ -484,8 +484,17 @@ internal static class Program
         var actions = new[]
         {
             ("prev", ChatPlaybackAction.Previous), ("next", ChatPlaybackAction.Next),
-            ("play", ChatPlaybackAction.Resume), ("pause", ChatPlaybackAction.Pause)
+            ("play", ChatPlaybackAction.Resume), ("pause", ChatPlaybackAction.Pause),
+            ("like", ChatPlaybackAction.Like), ("unlike", ChatPlaybackAction.Unlike)
         };
+        var rows = TransportControlRegistry.BuildButtons(Guid.NewGuid().ToString("N")).Components
+            .OfType<Discord.ActionRowComponent>().ToArray();
+        Check(rows.Length == 2 &&
+            rows[0].Components.OfType<Discord.ButtonComponent>().Select(b => b.Label)
+                .SequenceEqual(new[] { "Prev", "Next", "Play", "Pause" }) &&
+            rows[1].Components.OfType<Discord.ButtonComponent>().Select(b => b.Label)
+                .SequenceEqual(new[] { "Like", "Unlike" }),
+            "playback controls and personal playlist controls occupy two valid Discord action rows");
         foreach (var (id, action) in actions)
         {
             string key = registry.Create(30, 10, offer);
@@ -741,12 +750,17 @@ internal static class Program
             Check(observedBusy && query.IsEnabled && play.IsEnabled && handler.Writes == writesBeforeFocusTest &&
                 query.Text == "draft search continued" && (!hadKeyboardFocus || query.IsKeyboardFocused),
                 "typing and focus survive a background API read without starting playback");
-            spotify.BeginBrowserNavigation(100000);
-            Check(query.IsEnabled && !play.IsEnabled && spotify.SearchAndPlayAsync().IsCompleted &&
-                (!hadKeyboardFocus || query.IsKeyboardFocused), "navigation does not remove search focus or permit playback");
-            // Complete the simulated navigation and allow its normal refresh
-            // to restore the device before the remaining integration cases.
-            Check(spotify.CompleteBrowserNavigation(100000, true), "simulated navigation completed");
+            // Simulate the event on the dispatcher, with its synchronization
+            // context installed, just as a real WebView2 callback runs.
+            var navigation = window.Dispatcher.InvokeAsync(() =>
+            {
+                spotify.BeginBrowserNavigation(100000);
+                Check(query.IsEnabled && !play.IsEnabled && spotify.SearchAndPlayAsync().IsCompleted &&
+                    (!hadKeyboardFocus || query.IsKeyboardFocused), "navigation does not remove search focus or permit playback");
+                Check(spotify.CompleteBrowserNavigation(100000, true), "simulated navigation completed");
+            });
+            PumpUntil(() => navigation.Task.IsCompleted, TimeSpan.FromSeconds(5), "navigation callback dispatched");
+            navigation.Task.GetAwaiter().GetResult();
             PumpUntil(() => devices.SelectedItem is BadWolfAudioBot.Spotify.SpotifyDevice && refresh.IsEnabled,
                 TimeSpan.FromSeconds(10), "device restored after navigation");
             tabs.SelectedIndex = 0;
@@ -784,7 +798,7 @@ internal static class Program
                 Check(handler.LastWrite == endpoint && !result.Contains("failed"),
                     "remote " + action + " uses the existing playback API");
                 Check(lastReply?.Transport?.IsCurrent() == true && lastReply.Offer is null,
-                    "transport reply includes the four reusable controls: " + action);
+                    "transport reply includes the six reusable controls: " + action);
             }
             using (var transportSession = new CancellationTokenSource())
             {
@@ -817,6 +831,15 @@ internal static class Program
                 handler.LastWrite == "play" && handler.LastBody.Contains("spotify:track:0123456789ABCDEFGHIJKL"),
                 "remote play resolves direct track link");
             Check(lastReply?.Transport?.IsCurrent() == true, "direct-track play response includes controls");
+            var personalControls = lastReply!.Transport!;
+            var personalRegistry = new TransportControlRegistry();
+            string ClickPersonalButton(string button, TransportControlOffer controls, Func<bool>? allowed = null)
+            {
+                string key = personalRegistry.Create(30, 10, controls);
+                Check(personalRegistry.TryTake(TransportControlRegistry.ButtonId(key, button), 30, 10,
+                    out var request, out _) && request is not null, "select " + button + " from playback message");
+                return Execute(request!.Action, allowed: allowed, transportControl: request.Transport);
+            }
             handler.CurrentTrack = true;
             int writesBeforeNowPlaying = handler.Writes;
             string nowPlaying = Execute(ChatPlaybackAction.NowPlaying);
@@ -836,8 +859,15 @@ internal static class Program
                 handler.Writes == modeWrites, "unauthorized mode change sends nothing");
             Check(Execute(ChatPlaybackAction.Shuffle, mode: "off").Contains("Shuffle: Off") &&
                 !handler.Shuffle, "remote shuffle explicitly disables shuffle");
-            Check(Execute(ChatPlaybackAction.Like).Contains("Added to playlist 'Alice': Linked track") && handler.Likes == 1,
-                "remote like adds actual selected device track to caller playlist");
+            int beforeLike = handler.Writes;
+            Check(ClickPersonalButton("like", personalControls).Contains("Added to playlist 'Alice': Linked track") &&
+                handler.Likes == 1 && handler.Writes == beforeLike &&
+                lastReply?.Transport?.IsCurrent() == true,
+                "Like button adds actual current track to caller playlist without changing playback and retains controls");
+            personalControls = lastReply!.Transport!;
+            Check(ClickPersonalButton("like", personalControls).Contains("Already in playlist") &&
+                handler.Likes == 1 && lastReply?.Transport?.IsCurrent() == true,
+                "Like button does not duplicate a track and refreshes controls");
             Check(Execute(ChatPlaybackAction.Playlist).Contains("playlist 'Alice'") &&
                 handler.LastWrite == "play" && handler.LastBody.Contains("spotify:playlist:1111111111111111111111"),
                 "remote playlist plays the caller's full playlist context");
@@ -885,8 +915,14 @@ internal static class Program
                 handler.Writes == playlistWrites, "unauthorized playlist request cannot start playback");
             Check(Execute(ChatPlaybackAction.Like).Contains("Already in playlist") && handler.Likes == 1,
                 "repeat like does not duplicate track");
-            Check(Execute(ChatPlaybackAction.Unlike).Contains("Removed from playlist 'Alice': Linked track") && handler.Unlikes == 1,
-                "remote unlike removes actual selected device track from caller playlist");
+            int beforeUnlike = handler.Writes;
+            Check(ClickPersonalButton("unlike", personalControls, () => false).Contains("not available") &&
+                handler.Unlikes == 0 && handler.Writes == beforeUnlike && lastReply?.Transport is null,
+                "Unlike button rechecks voice permission before playlist mutation");
+            Check(ClickPersonalButton("unlike", personalControls).Contains("Removed from playlist 'Alice': Linked track") &&
+                handler.Unlikes == 1 && handler.Writes == beforeUnlike &&
+                lastReply?.Transport?.IsCurrent() == true,
+                "Unlike button removes actual current track from caller playlist without changing playback and retains controls");
             Check(Execute(ChatPlaybackAction.Unlike).Contains("Not in playlist") && handler.Unlikes == 1,
                 "repeat unlike does not write again");
             handler.OnPlayback = () => handler.CurrentTrack = false;
