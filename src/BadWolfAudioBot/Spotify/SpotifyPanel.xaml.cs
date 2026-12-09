@@ -28,6 +28,8 @@ public partial class SpotifyPanel : UserControl
     private Task operation = Task.CompletedTask;
     private Task? closeTask;
     private Task? browserInitialization;
+    private bool autoFit = true;
+    private bool applyingBrowserZoom;
     internal static string BrowserProfilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "BadWolfAudioBot", "BrowserProfile");
@@ -122,7 +124,10 @@ public partial class SpotifyPanel : UserControl
         ForgetButton.IsEnabled = ready && (signedIn || settings.ProtectedRefreshToken is not null);
         DeviceBox.IsEnabled = ready && signedIn && !browserNavigating;
         RefreshButton.IsEnabled = ready && signedIn && !browserNavigating;
-        SearchBox.IsEnabled = ready && signedIn && !browserNavigating;
+        // Background metadata reads, device discovery and navigation must
+        // never disable the text editor: WPF moves keyboard focus away from
+        // a disabled TextBox (often to the tab header). Only execution is gated.
+        SearchBox.IsEnabled = !closing;
         // A missing list selection after navigation need not require a manual
         // Refresh: an explicit command may discover the device on demand.
         PlayButton.IsEnabled = ready && signedIn && !browserNavigating && !string.IsNullOrWhiteSpace(SearchBox.Text);
@@ -174,7 +179,7 @@ public partial class SpotifyPanel : UserControl
         // If WebView2 could not start, still refresh the personal API once.
         if (!closing && !initialNavigationRequested && api?.HasSession == true)
             await RunAsync(RefreshCoreAsync);
-        if (!closing && IsVisible && SearchBox.IsEnabled) SearchBox.Focus();
+        // Do not steal focus after asynchronous browser initialization.
     }
 
     private async void Connect_Click(object sender, RoutedEventArgs e)
@@ -238,6 +243,8 @@ public partial class SpotifyPanel : UserControl
             await SpotifyBrowser.EnsureCoreWebView2Async();
             if (closing) return;
             var browser = SpotifyBrowser.CoreWebView2;
+            SpotifyBrowser.ZoomFactorChanged += SpotifyBrowser_ZoomFactorChanged;
+            ApplyAutoFit();
             browser.Settings.AreHostObjectsAllowed = false;
             browser.Settings.IsWebMessageEnabled = false;
             browser.NavigationStarting += (_, e) => BeginBrowserNavigation(e.NavigationId);
@@ -280,6 +287,85 @@ public partial class SpotifyPanel : UserControl
             if (!closing)
                 BrowserStatus.Text = $"Cannot initialize Web Player ({ex.GetType().Name}). Retry with Reload.";
         }
+    }
+
+    // Keep a useful CSS viewport at small window sizes; 100% is the maximum
+    // automatic scale. The target is a conservative layout budget, not a
+    // dependency on Spotify's private DOM or CSS classes.
+    internal static double FitZoom(double width, double height)
+    {
+        if (!double.IsFinite(width) || !double.IsFinite(height) || width <= 0 || height <= 0) return 1;
+        double scale = Math.Min(width / 960, height / 640);
+        return Math.Clamp(Math.Floor(scale * 100) / 100, 0.25, 1.0);
+    }
+
+    private void PlayerLayout_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (ApiSettingsScroll is null) return;
+        // The settings remain scrollable. At short window heights, do not
+        // allow the expanded settings to consume the entire player viewport.
+        ApiSettingsScroll.MaxHeight = Math.Clamp(e.NewSize.Height - 350, 32, 160);
+    }
+
+    private void SpotifyBrowser_SizeChanged(object sender, SizeChangedEventArgs e) => ApplyAutoFit();
+
+    private void SpotifyBrowser_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is true) ApplyAutoFit();
+    }
+
+    private void SpotifyBrowser_ZoomFactorChanged(object? sender, EventArgs e)
+    {
+        if (closing || applyingBrowserZoom) return;
+        // WebView2 also supports Ctrl+wheel. A user zoom is respected as a
+        // manual override until Auto fit is explicitly selected again.
+        if (autoFit && SpotifyBrowser.IsVisible &&
+            Math.Abs(SpotifyBrowser.ZoomFactor - FitZoom(SpotifyBrowser.ActualWidth, SpotifyBrowser.ActualHeight)) > 0.015)
+            autoFit = false;
+        UpdateZoomLabel();
+    }
+
+    private void ApplyAutoFit()
+    {
+        if (closing || !autoFit || SpotifyBrowser is null ||
+            !SpotifyBrowser.IsVisible || SpotifyBrowser.ActualWidth <= 0 || SpotifyBrowser.ActualHeight <= 0) return;
+        SetBrowserZoom(FitZoom(SpotifyBrowser.ActualWidth, SpotifyBrowser.ActualHeight));
+    }
+
+    private void SetBrowserZoom(double factor)
+    {
+        if (closing || SpotifyBrowser is null) return;
+        factor = Math.Clamp(factor, 0.25, 2.0);
+        if (Math.Abs(SpotifyBrowser.ZoomFactor - factor) > 0.005)
+        {
+            applyingBrowserZoom = true;
+            try { SpotifyBrowser.ZoomFactor = factor; }
+            finally { applyingBrowserZoom = false; }
+        }
+        UpdateZoomLabel();
+    }
+
+    private void UpdateZoomLabel()
+    {
+        if (FitButton is null || SpotifyBrowser is null) return;
+        FitButton.Content = autoFit ? "Auto fit" : "Fit";
+        FitButton.ToolTip = $"Web player zoom: {SpotifyBrowser.ZoomFactor:P0}. " +
+            (autoFit ? "Automatically fits the available space." : "Click to restore automatic fit.");
+    }
+
+    private void ZoomOut_Click(object sender, RoutedEventArgs e) => ChangeManualZoom(-0.1);
+    private void ZoomIn_Click(object sender, RoutedEventArgs e) => ChangeManualZoom(0.1);
+    private void ChangeManualZoom(double delta)
+    {
+        autoFit = false;
+        SetBrowserZoom(Math.Round(SpotifyBrowser.ZoomFactor + delta, 2));
+    }
+
+    private void Fit_Click(object sender, RoutedEventArgs e)
+    {
+        autoFit = true;
+        ApplyAutoFit();
+        UpdateZoomLabel();
     }
 
     private async void OpenSpotify_Click(object sender, RoutedEventArgs e)
@@ -523,11 +609,14 @@ public partial class SpotifyPanel : UserControl
         await SearchAndPlayAsync();
     }
 
-    private Task SearchAndPlayAsync() => RunAsync(async ct =>
+    internal Task SearchAndPlayAsync()
     {
+        // Enter remains usable for editing even during background requests,
+        // but must follow exactly the same readiness rule as the Play button.
+        if (!PlayButton.IsEnabled) return Task.CompletedTask;
         string query = SearchBox.Text.Trim();
-        if (query.Length > 0) await SearchAndPlayCoreAsync(query, ct);
-    });
+        return RunAsync(ct => SearchAndPlayCoreAsync(query, ct));
+    }
 
     private static void CheckPlaybackAllowed(Func<bool>? allowed, CancellationToken ct)
     {

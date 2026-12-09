@@ -54,7 +54,7 @@ internal static class Program
             var slider = Find<Slider>(window, "VolumeSlider");
             var level = Find<ProgressBar>(window, "LevelBar");
 
-            Check(typeof(MainWindow).Assembly.GetName().Version?.ToString(3) == "0.5.0",
+            Check(typeof(MainWindow).Assembly.GetName().Version?.ToString(3) == "0.5.1",
                 "application assembly version");
             Check(window.Icon is BitmapSource { PixelWidth: >= 16, PixelHeight: >= 16 },
                 "custom WPF window icon loaded");
@@ -151,7 +151,7 @@ internal static class Program
             LayoutAt(1000);
             Check(ReferenceEquals(start.Parent, streamControls) && ReferenceEquals(stop.Parent, streamControls),
                 "streaming controls belong to the common header");
-            Check(header.ActualHeight <= 48 && version.Text == "v0.5.0", "single compact header row at normal width");
+            Check(header.ActualHeight <= 48 && version.Text == "v0.5.1", "single compact header row at normal width");
             CheckHeaderBounds();
             LayoutAt(580);
             Check(headerTabs.ActualWidth >= 192 && header.ActualHeight > 48 &&
@@ -198,11 +198,21 @@ internal static class Program
             Check(browser.CreationProperties.UserDataFolder ==
                 BadWolfAudioBot.Spotify.SpotifyPanel.BrowserProfilePath, "persistent embedded browser profile");
             Check(browser.Source is null, "browser initializes only on a loaded window");
+            Check(query.IsEnabled && !((Button)spotify.FindName("PlayButton")).IsEnabled,
+                "search remains editable without API authorization but execution is disabled");
+            Check(BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(1200, 800) == 1 &&
+                BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(1920, 384) == 0.60 &&
+                BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(480, 800) == 0.50 &&
+                BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(100, 100) == 0.25 &&
+                BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(0, 0) == 1,
+                "automatic web player zoom respects width, height, normal and minimum scale");
             var connectDevices = (ComboBox)spotify.FindName("DeviceBox");
             var oldEdge = new BadWolfAudioBot.Spotify.SpotifyDevice("old-edge", "Web Player (Microsoft Edge)", true, "computer");
             connectDevices.ItemsSource = new[] { oldEdge };
             connectDevices.SelectedItem = oldEdge;
             spotify.BeginBrowserNavigation(1);
+            Check(query.IsEnabled && !((Button)spotify.FindName("PlayButton")).IsEnabled,
+                "navigation leaves search editor enabled and blocks playback");
             Check(connectDevices.SelectedItem is null && connectDevices.Items.Count == 0,
                 "top-level browser navigation clears cached Connect ID");
             spotify.BeginBrowserNavigation(2);
@@ -474,8 +484,17 @@ internal static class Program
         var actions = new[]
         {
             ("prev", ChatPlaybackAction.Previous), ("next", ChatPlaybackAction.Next),
-            ("play", ChatPlaybackAction.Resume), ("pause", ChatPlaybackAction.Pause)
+            ("play", ChatPlaybackAction.Resume), ("pause", ChatPlaybackAction.Pause),
+            ("like", ChatPlaybackAction.Like), ("unlike", ChatPlaybackAction.Unlike)
         };
+        var rows = TransportControlRegistry.BuildButtons(Guid.NewGuid().ToString("N")).Components
+            .OfType<Discord.ActionRowComponent>().ToArray();
+        Check(rows.Length == 2 &&
+            rows[0].Components.OfType<Discord.ButtonComponent>().Select(b => b.Label)
+                .SequenceEqual(new[] { "Prev", "Next", "Play", "Pause" }) &&
+            rows[1].Components.OfType<Discord.ButtonComponent>().Select(b => b.Label)
+                .SequenceEqual(new[] { "Like", "Unlike" }),
+            "playback controls and personal playlist controls occupy two valid Discord action rows");
         foreach (var (id, action) in actions)
         {
             string key = registry.Create(30, 10, offer);
@@ -668,6 +687,85 @@ internal static class Program
             Check(handler.Tokens == 1 && handler.Devices == 2 && handler.Playback == 1 && handler.Profiles == 1,
                 "switching tabs does not trigger duplicate refresh");
 
+            // Verify on a real WebView2 HWND, without contacting Spotify.
+            tabs.SelectedIndex = 1;
+            window.UpdateLayout();
+            var query = (TextBox)spotify.FindName("SearchBox");
+            var play = (Button)spotify.FindName("PlayButton");
+            var fit = (Button)spotify.FindName("FitButton");
+            var zoomOut = (Button)spotify.FindName("ZoomOutButton");
+            window.Width = 800;
+            window.Height = 560;
+            window.UpdateLayout();
+            PumpUntil(() => Math.Abs(browser.ZoomFactor -
+                    BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(browser.ActualWidth, browser.ActualHeight)) < 0.02,
+                TimeSpan.FromSeconds(5), "real browser follows available viewport");
+            double smallZoom = browser.ZoomFactor;
+            Check(smallZoom < 1, "short window automatically zooms out");
+            window.Height = 780;
+            window.UpdateLayout();
+            PumpUntil(() => browser.ZoomFactor > smallZoom + 0.05,
+                TimeSpan.FromSeconds(5), "enlarging the window increases web zoom");
+            zoomOut.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            double manualZoom = browser.ZoomFactor;
+            window.Height = 650;
+            window.UpdateLayout();
+            Check(Math.Abs(browser.ZoomFactor - manualZoom) < 0.02, "manual zoom survives window resize");
+            fit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => Math.Abs(browser.ZoomFactor -
+                    BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(browser.ActualWidth, browser.ActualHeight)) < 0.02,
+                TimeSpan.FromSeconds(5), "Fit restores responsive web zoom");
+            var settingsExpander = (Expander)spotify.FindName("ApiSettings");
+            settingsExpander.IsExpanded = true;
+            window.UpdateLayout();
+            PumpUntil(() => Math.Abs(browser.ZoomFactor -
+                    BadWolfAudioBot.Spotify.SpotifyPanel.FitZoom(browser.ActualWidth, browser.ActualHeight)) < 0.02,
+                TimeSpan.FromSeconds(5), "expanding settings refits the web player");
+            Check(browser.ActualHeight > 0, "expanded API settings retain browser space");
+            settingsExpander.IsExpanded = false;
+            window.UpdateLayout();
+
+            // Simulate the periodic read-only presence monitor while editing.
+            window.Activate();
+            query.Text = "draft search";
+            query.Focus();
+            query.Select(2, 4);
+            bool hadKeyboardFocus = query.IsKeyboardFocused;
+            int writesBeforeFocusTest = handler.Writes;
+            bool observedBusy = false;
+            handler.OnPlayback = () =>
+            {
+                observedBusy = true;
+                Check(query.IsEnabled && !play.IsEnabled, "presence read leaves editor enabled, not execution");
+                Check(!hadKeyboardFocus || query.IsKeyboardFocused, "presence read does not steal keyboard focus");
+                Check(query.SelectionStart == 2 && query.SelectionLength == 4, "presence read preserves selection");
+                query.Text = "draft search continued";
+                Check(!play.IsEnabled, "editing during presence read does not enable execution");
+                Check(spotify.SearchAndPlayAsync().IsCompleted, "Enter-equivalent command is blocked during background read");
+            };
+            var read = spotify.ReadPlaybackForPresenceAsync(default);
+            PumpUntil(() => read.IsCompleted, TimeSpan.FromSeconds(10), "presence read finishes");
+            read.GetAwaiter().GetResult();
+            handler.OnPlayback = null;
+            Check(observedBusy && query.IsEnabled && play.IsEnabled && handler.Writes == writesBeforeFocusTest &&
+                query.Text == "draft search continued" && (!hadKeyboardFocus || query.IsKeyboardFocused),
+                "typing and focus survive a background API read without starting playback");
+            // Simulate the event on the dispatcher, with its synchronization
+            // context installed, just as a real WebView2 callback runs.
+            var navigation = window.Dispatcher.InvokeAsync(() =>
+            {
+                spotify.BeginBrowserNavigation(100000);
+                Check(query.IsEnabled && !play.IsEnabled && spotify.SearchAndPlayAsync().IsCompleted &&
+                    (!hadKeyboardFocus || query.IsKeyboardFocused), "navigation does not remove search focus or permit playback");
+                Check(spotify.CompleteBrowserNavigation(100000, true), "simulated navigation completed");
+            });
+            PumpUntil(() => navigation.Task.IsCompleted, TimeSpan.FromSeconds(5), "navigation callback dispatched");
+            navigation.Task.GetAwaiter().GetResult();
+            PumpUntil(() => devices.SelectedItem is BadWolfAudioBot.Spotify.SpotifyDevice && refresh.IsEnabled,
+                TimeSpan.FromSeconds(10), "device restored after navigation");
+            tabs.SelectedIndex = 0;
+            window.UpdateLayout();
+
             ulong requestId = 100;
             ChatPlaybackReply? lastReply = null;
             string Execute(ChatPlaybackAction action, string? song = null, Func<bool>? allowed = null,
@@ -700,7 +798,7 @@ internal static class Program
                 Check(handler.LastWrite == endpoint && !result.Contains("failed"),
                     "remote " + action + " uses the existing playback API");
                 Check(lastReply?.Transport?.IsCurrent() == true && lastReply.Offer is null,
-                    "transport reply includes the four reusable controls: " + action);
+                    "transport reply includes the six reusable controls: " + action);
             }
             using (var transportSession = new CancellationTokenSource())
             {
@@ -733,6 +831,15 @@ internal static class Program
                 handler.LastWrite == "play" && handler.LastBody.Contains("spotify:track:0123456789ABCDEFGHIJKL"),
                 "remote play resolves direct track link");
             Check(lastReply?.Transport?.IsCurrent() == true, "direct-track play response includes controls");
+            var personalControls = lastReply!.Transport!;
+            var personalRegistry = new TransportControlRegistry();
+            string ClickPersonalButton(string button, TransportControlOffer controls, Func<bool>? allowed = null)
+            {
+                string key = personalRegistry.Create(30, 10, controls);
+                Check(personalRegistry.TryTake(TransportControlRegistry.ButtonId(key, button), 30, 10,
+                    out var request, out _) && request is not null, "select " + button + " from playback message");
+                return Execute(request!.Action, allowed: allowed, transportControl: request.Transport);
+            }
             handler.CurrentTrack = true;
             int writesBeforeNowPlaying = handler.Writes;
             string nowPlaying = Execute(ChatPlaybackAction.NowPlaying);
@@ -752,8 +859,15 @@ internal static class Program
                 handler.Writes == modeWrites, "unauthorized mode change sends nothing");
             Check(Execute(ChatPlaybackAction.Shuffle, mode: "off").Contains("Shuffle: Off") &&
                 !handler.Shuffle, "remote shuffle explicitly disables shuffle");
-            Check(Execute(ChatPlaybackAction.Like).Contains("Added to playlist 'Alice': Linked track") && handler.Likes == 1,
-                "remote like adds actual selected device track to caller playlist");
+            int beforeLike = handler.Writes;
+            Check(ClickPersonalButton("like", personalControls).Contains("Added to playlist 'Alice': Linked track") &&
+                handler.Likes == 1 && handler.Writes == beforeLike &&
+                lastReply?.Transport?.IsCurrent() == true,
+                "Like button adds actual current track to caller playlist without changing playback and retains controls");
+            personalControls = lastReply!.Transport!;
+            Check(ClickPersonalButton("like", personalControls).Contains("Already in playlist") &&
+                handler.Likes == 1 && lastReply?.Transport?.IsCurrent() == true,
+                "Like button does not duplicate a track and refreshes controls");
             Check(Execute(ChatPlaybackAction.Playlist).Contains("playlist 'Alice'") &&
                 handler.LastWrite == "play" && handler.LastBody.Contains("spotify:playlist:1111111111111111111111"),
                 "remote playlist plays the caller's full playlist context");
@@ -801,8 +915,14 @@ internal static class Program
                 handler.Writes == playlistWrites, "unauthorized playlist request cannot start playback");
             Check(Execute(ChatPlaybackAction.Like).Contains("Already in playlist") && handler.Likes == 1,
                 "repeat like does not duplicate track");
-            Check(Execute(ChatPlaybackAction.Unlike).Contains("Removed from playlist 'Alice': Linked track") && handler.Unlikes == 1,
-                "remote unlike removes actual selected device track from caller playlist");
+            int beforeUnlike = handler.Writes;
+            Check(ClickPersonalButton("unlike", personalControls, () => false).Contains("not available") &&
+                handler.Unlikes == 0 && handler.Writes == beforeUnlike && lastReply?.Transport is null,
+                "Unlike button rechecks voice permission before playlist mutation");
+            Check(ClickPersonalButton("unlike", personalControls).Contains("Removed from playlist 'Alice': Linked track") &&
+                handler.Unlikes == 1 && handler.Writes == beforeUnlike &&
+                lastReply?.Transport?.IsCurrent() == true,
+                "Unlike button removes actual current track from caller playlist without changing playback and retains controls");
             Check(Execute(ChatPlaybackAction.Unlike).Contains("Not in playlist") && handler.Unlikes == 1,
                 "repeat unlike does not write again");
             handler.OnPlayback = () => handler.CurrentTrack = false;
