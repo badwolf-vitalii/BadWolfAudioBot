@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.0
+
+### Audio streaming stability
+- Replace the small PCM FIFO with a bounded 2-second buffer and actual audio prebuffering before playback. Add four persistent streaming profiles: Low latency (100 ms), Balanced (250 ms), Stable (500 ms, default), and Maximum stability (1,000 ms).
+- Use a dedicated audio sender with monotonic 20 ms deadlines, a Windows high-resolution waitable timer with a cancellable fallback, and best-effort MMCSS registration for capture, local monitoring, and transmission.
+- Compensate small capture/sender clock differences, fade audio on underrun and recovery, and trim excessive backlog with a blended transition to keep latency bounded.
+- Retain 48 kHz stereo PCM, Opus music encoding, the voice-channel bitrate limit, DAVE encryption, independent local monitoring and guarded UDP shutdown.
+
+### Diagnostics
+- Show live buffer occupancy, underruns, discarded PCM, WASAPI discontinuities, scheduler and send timing, drift correction, and timing/priority availability. Retain the final session snapshot and write periodic summaries to the rotating local voice log.
+- Observe actual local UDP audio sends, errors, RTP sequence/timestamp discontinuities and inter-packet timing. Classify incoming RTP and RTCP-like headers without decoding encrypted report bodies or logging audio payloads.
+- Measure UDP round-trip latency independently of Discord.Net using matched legacy keepalive echoes and optional diagnostic pings when those echoes are unavailable. Distinguish stale or unavailable measurements from zero latency, and distinguish local send jitter and WebSocket RTT from UDP RTT variation.
+- Aggregate repetitive bare incoming Malformed Frame debug messages while preserving exceptions and warnings.
+- Extend automated coverage for buffer recovery, bursty capture, clock drift, timing, UDP lifecycle and packet diagnostics, settings persistence, and WPF regressions.
+
+### Upgrade notes
+- Stable (500 ms) is the default for existing settings without a saved streaming profile. Stop the stream before changing the profile.
+- Prefer Ethernet where practical. The sender-side buffer cannot compensate for downstream packet loss or network jitter. Local send success and diagnostic ping replies do not establish listener-side media delivery.
+- Keep the existing Opus encoder configuration: expected packet-loss hint 30%, inband FEC disabled. No additional Spotify authorization or database migration is required.
+
 ## 0.5.1
 
 - Preserve Spotify search-box focus, text and selection during background playback-state requests and browser navigation. Keep the editor enabled while preventing playback execution until the controller is ready.
