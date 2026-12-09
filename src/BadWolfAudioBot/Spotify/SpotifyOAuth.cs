@@ -12,7 +12,7 @@ internal sealed record AuthorizationGrant(string Code, string Verifier);
 internal static class SpotifyOAuth
 {
     internal const string RedirectUri = "http://127.0.0.1:8765/callback";
-    internal const string Scopes = "user-read-playback-state user-modify-playback-state playlist-read-private playlist-modify-private playlist-modify-public";
+    internal const string Scopes = "user-read-playback-state user-modify-playback-state playlist-read-private playlist-modify-private playlist-modify-public user-library-read user-library-modify";
 
     internal static string Base64Url(byte[] bytes) =>
         Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');

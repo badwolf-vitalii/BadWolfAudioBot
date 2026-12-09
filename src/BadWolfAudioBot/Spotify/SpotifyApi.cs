@@ -341,6 +341,8 @@ internal sealed partial class SpotifyApi
     {
         string? required = endpoint switch
         {
+            "me/library/contains" => "user-library-read",
+            "me/library" when method == HttpMethod.Put => "user-library-modify",
             "me/playlists" when method == HttpMethod.Get => "playlist-read-private",
             "playlists/{id}/items" when method == HttpMethod.Get => "playlist-read-private",
             "me/player" when method == HttpMethod.Get => "user-read-playback-state",
@@ -378,6 +380,7 @@ internal sealed partial class SpotifyApi
                 "DEVICE_NOT_CONTROLLABLE" => "The selected Spotify Connect device cannot be controlled.",
                 _ => endpoint switch
                 {
+                    "me/library" or "me/library/contains" => "Spotify denied access to Liked Songs. Reconnect Spotify to grant library permissions. If it persists, check the app allowlist and API access.",
                     "me/playlists" => "Spotify denied access to the playlist library. Reconnect Spotify to grant playlist-read-private. If it persists, check the app allowlist and Premium subscription.",
                     "search" => "Spotify denied catalog search. Check the app's API access, allowlist and Premium subscription.",
                     "playlists/{id}" => "Spotify denied access to this playlist's metadata. Some playlists are not accessible to Development Mode apps.",
