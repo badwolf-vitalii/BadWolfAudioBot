@@ -24,8 +24,8 @@ Check(auth.Contains("code_challenge=" + challenge) && auth.Contains("code_challe
       !auth.Contains("client_secret") && !auth.Contains(verifier), "authorization URL contains only public PKCE challenge");
 Check(auth.Contains("show_dialog=true"), "explicit Connect requests a fresh OAuth consent dialog");
 Check(auth.Contains("playlist-read-private") && auth.Contains("playlist-modify-private") &&
-    auth.Contains("playlist-modify-public") && !auth.Contains("user-library-modify"),
-    "OAuth requests playlist permissions rather than Liked Songs permission");
+    auth.Contains("playlist-modify-public") && auth.Contains("user-library-read") && auth.Contains("user-library-modify"),
+    "OAuth requests playlist and Liked Songs permissions");
 Check(SpotifyOAuth.ParseCallback("GET /callback?code=abc%2Bdef&state=state HTTP/1.1", "state")?["code"] == "abc+def", "callback decodes code");
 Check(SpotifyOAuth.ParseCallback("GET /callback?code=abc&state=wrong HTTP/1.1", "state") is null, "reject wrong OAuth state");
 Check(SpotifyOAuth.ParseCallback("GET /callback?code=abc&state=state&state=other HTTP/1.1", "state") is null, "reject duplicate callback fields");
@@ -680,6 +680,7 @@ if (OperatingSystem.IsWindows())
     }
     finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
 }
+await TelegramTests.RunAsync();
 Console.WriteLine("All Spotify controller tests passed.");
 
 internal sealed class QueueHandler : HttpMessageHandler

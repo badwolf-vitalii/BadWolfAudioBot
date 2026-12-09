@@ -18,6 +18,8 @@ internal static class SettingsStoreTests
             File.WriteAllText(path, """{"DarkTheme":true}""");
             Check(store.Load().VolumePercent == 100, "legacy settings keep default volume");
             Check(store.Load().StreamBufferMs == 500, "legacy settings default to stable streaming");
+            Check(!store.Load().TelegramEnabled && store.Load().ProtectedTelegramToken is null &&
+                store.Load().TelegramAllowedUserIds.Length == 0, "legacy settings leave Telegram disabled");
             foreach (int profile in new[] { 100, 250, 500, 1000 })
             {
                 store.Save(store.Load() with { StreamBufferMs = profile });
@@ -64,6 +66,19 @@ internal static class SettingsStoreTests
                 try { SettingsStore.ReadToken(new AppSettings { ProtectedBotToken = Convert.ToBase64String(new byte[64]) }); }
                 catch (CryptographicException) { rejected = true; }
                 Check(rejected, "invalid encrypted token rejected");
+                string telegramToken = "123456789:test-only-" + Guid.NewGuid().ToString("N");
+                store.Save(store.Load() with { TelegramEnabled = true, ProtectedTelegramToken = SettingsStore.ProtectToken(telegramToken),
+                    TelegramAllowedUserIds = "1234567890123, 42" });
+                var telegram = store.Load();
+                Check(telegram.TelegramEnabled && SettingsStore.UnprotectToken(telegram.ProtectedTelegramToken) == telegramToken &&
+                    telegram.TelegramAllowedUserIds == "1234567890123, 42" && !File.ReadAllText(path).Contains(telegramToken),
+                    "Telegram enabled preference, allowlist and DPAPI token persist");
+                store.Save(telegram with { DarkTheme = true, TelegramEnabled = false });
+                Check(!store.Load().TelegramEnabled && SettingsStore.UnprotectToken(store.Load().ProtectedTelegramToken) == telegramToken &&
+                    SettingsStore.ReadToken(store.Load()) == token, "stopping Telegram preserves both encrypted credentials");
+                store.Save(store.Load() with { ProtectedTelegramToken = null });
+                Check(SettingsStore.UnprotectToken(store.Load().ProtectedTelegramToken) is null &&
+                    SettingsStore.ReadToken(store.Load()) == token, "forget Telegram token independently");
                 store.Save(store.Load() with { ProtectedBotToken = null });
                 Check(SettingsStore.ReadToken(store.Load()) is null, "forget token");
                 Check(store.Load().VolumePercent == 23.75, "token and theme changes preserve volume");

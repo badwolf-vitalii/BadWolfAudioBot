@@ -188,8 +188,16 @@ internal static class Program
             Check(ColorOf(Find<CheckBox>(window, "LocalMonitorEnabled").Foreground) == Color.FromRgb(0xE8, 0xED, 0xF6),
                 "monitor checkbox follows dark theme");
             var tabs = Find<TabControl>(window, "MainTabs");
-            Check(tabs.Items.Count == 2 && ((TabItem)tabs.Items[0]).Header.Equals("Audio relay")
-                && ((TabItem)tabs.Items[1]).Header.Equals("Spotify"), "one window with exactly two tabs");
+            Check(tabs.Items.Count == 3 && ((TabItem)tabs.Items[0]).Header.Equals("Audio relay")
+                && ((TabItem)tabs.Items[1]).Header.Equals("Spotify") && ((TabItem)tabs.Items[2]).Header.Equals("Telegram"), "one window with three tabs");
+            tabs.SelectedIndex = 2;
+            ApplyLayout(window);
+            Check(Find<ContentPresenter>(window, "TelegramContent").Visibility == Visibility.Visible &&
+                Find<ContentPresenter>(window, "SpotifyContent").Visibility == Visibility.Hidden &&
+                Find<ContentPresenter>(window, "AudioContent").Visibility == Visibility.Hidden &&
+                Find<Button>(window, "TelegramStartButton").IsEnabled && !Find<Button>(window, "TelegramStopButton").IsEnabled &&
+                Find<PasswordBox>(window, "TelegramTokenBox").Password.Length == 0,
+                "Telegram tab is independently available and disabled by default");
             var host = Find<ContentControl>(window, "SpotifyHost");
             var spotify = host.Content as BadWolfAudioBot.Spotify.SpotifyPanel
                 ?? throw new Exception("Spotify tab does not contain its controller");
