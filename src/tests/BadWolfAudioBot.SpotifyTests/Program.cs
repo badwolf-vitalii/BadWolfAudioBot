@@ -365,14 +365,18 @@ try
     Task<SpotifyPlaylist?> Named(string name) =>
         api.ResolveNamedPlaylistAsync(name, () => { }, default);
     void SearchPlaylists(string query, params object?[] rows) =>
-        handler.Add(HttpMethod.Get, root + "search?type=playlist&limit=10&q=" + Uri.EscapeDataString(query),
-            (r,b) => Reply(HttpStatusCode.OK, JsonSerializer.Serialize(new { playlists = new { items = rows, next = (string?)null } })));
-    void PlayContext(string id) =>
+        handler.Add(HttpMethod.Get, root + "search?type=playlist,album&limit=10&q=" + Uri.EscapeDataString(query),
+            (r,b) => Reply(HttpStatusCode.OK, JsonSerializer.Serialize(new
+            {
+                playlists = new { items = rows, next = (string?)null },
+                albums = new { items = Array.Empty<object>(), next = (string?)null }
+            })));
+    void PlayContext(string id, string type = "playlist") =>
         handler.Add(HttpMethod.Put, root + "me/player/play?device_id=device1", (r,b) =>
         {
             using var json = JsonDocument.Parse(b);
             var body = json.RootElement;
-            Check(body.GetProperty("context_uri").GetString() == "spotify:playlist:" + id &&
+            Check(body.GetProperty("context_uri").GetString() == $"spotify:{type}:" + id &&
                 body.GetProperty("offset").GetProperty("position").GetInt32() == 0 &&
                 body.GetProperty("position_ms").GetInt32() == 0 && !body.TryGetProperty("uris", out _),
                 "play full playlist context from the beginning, not an enumerated list of tracks");
@@ -419,6 +423,75 @@ try
     SearchPlaylists("No Match", Row(p4, "Unrelated"));
     Check(await Named("No Match") is null, "unrelated catalog result is not played");
 
+    object Album(string id, string name, string artist, string date = "1979-11-30") =>
+        new { id, name, artists = new[] { new { name = artist } }, total_tracks = 26, release_date = date };
+    void SearchContexts(string query, object?[] playlists, object?[] albums, bool albumOnly = false) =>
+        handler.Add(HttpMethod.Get, root + "search?type=" + (albumOnly ? "album" : "playlist,album") +
+            "&limit=10&q=" + Uri.EscapeDataString(query), (r,b) => Reply(HttpStatusCode.OK,
+                JsonSerializer.Serialize(new
+                {
+                    playlists = new { items = playlists },
+                    albums = new { items = albums }
+                })));
+
+    ListPage(0, null);
+    SearchContexts("The Wall", [Row(p3, "The Wall tribute")], [null, Album(p4, "The Wall", "Pink Floyd")]);
+    var album = await Named("The Wall");
+    Check(album?.Kind == SpotifyContextKind.Album && album.OwnerName == "Pink Floyd" &&
+        album.TotalItems == 26 && album.Link == "https://open.spotify.com/album/" + p4,
+        "an exact album match wins over an unrelated partial playlist name");
+    PlayContext(p4, "album"); await api.PlayPlaylistAsync(album!, "device1", default);
+
+    ListPage(0, null);
+    SearchContexts("The Wall", [Row(p4, "The Wall")], [Album(p4, "The Wall", "Pink Floyd")]);
+    try { await Named("The Wall"); throw new Exception("Mixed result was selected automatically"); }
+    catch (SpotifyPlaylistChoiceException ex)
+    {
+        Check(ex.Candidates.Count == 2 && ex.Candidates[0].Kind == SpotifyContextKind.Playlist &&
+            ex.Candidates[1].Kind == SpotifyContextKind.Album &&
+            ex.Message.Contains("[playlist]") && ex.Message.Contains("[album]") &&
+            ex.Message.Contains("Pink Floyd (1979)") &&
+            ex.Message.Contains("https://open.spotify.com/album/" + p4),
+            "mixed playlist and album matches preserve typed IDs, artist, year and exact links");
+    }
+
+    SearchContexts("album:The Wall artist:Pink Floyd", [], [
+        Album(p1, "The Wall", "Other Artist"), Album(p4, "The Wall", "Pink Floyd")], albumOnly: true);
+    var artistAlbum = await Named("album: Pink Floyd - The Wall");
+    Check(artistAlbum?.Uri == "spotify:album:" + p4, "explicit album search disambiguates by artist");
+    ListPage(0, null);
+    SearchContexts("Pink Floyd - The Wall", [], [
+        Album(p1, "The Wall", "Other Artist"), Album(p4, "The Wall", "Pink Floyd")]);
+    Check((await Named("Pink Floyd - The Wall"))?.Uri == "spotify:album:" + p4,
+        "artist and album title also work without the explicit album prefix");
+    SearchContexts("The Wall", [], [Album(p1, "The Wall", "Other Artist"), Album(p4, "The Wall", "Pink Floyd")], albumOnly: true);
+    try { await Named("album:The Wall"); throw new Exception("Ambiguous album was selected automatically"); }
+    catch (SpotifyPlaylistChoiceException ex)
+    {
+        Check(ex.Candidates.All(x => x.Kind == SpotifyContextKind.Album) &&
+            ex.Message.Contains("Several matching albums"), "multiple album editions return choices");
+    }
+
+    string albumLink = "https://open.spotify.com/intl-it/album/" + p4 + "?si=example";
+    Check(SpotifyTrackLink.TryGetAlbumId(albumLink, out var fromAlbumLink) && fromAlbumLink == p4 &&
+        SpotifyTrackLink.TryGetAlbumId("spotify:album:" + p4, out var fromAlbumUri) && fromAlbumUri == p4 &&
+        !SpotifyTrackLink.TryGetTrackId(albumLink, out _) &&
+        !SpotifyTrackLink.TryGetPlaylistId(albumLink, out _) &&
+        !SpotifyTrackLink.TryGetAlbumId("https://open.spotify.com.evil.example/album/" + p4, out _),
+        "album links are validated without confusing Telegram track or playlist links");
+    handler.Add(HttpMethod.Get, root + "albums/" + p4, (r,b) =>
+        Reply(HttpStatusCode.OK, JsonSerializer.Serialize(Album(p4, "The Wall", "Pink Floyd"))));
+    var linkedAlbum = await Named(albumLink);
+    Check(linkedAlbum?.Uri == "spotify:album:" + p4, "direct album link bypasses search");
+    PlayContext(p4, "album"); await api.PlayPlaylistAsync(linkedAlbum!, "device1", default);
+    try
+    {
+        await api.PlayPlaylistAsync(linkedAlbum! with { TotalItems = 0 }, "device1", default);
+        throw new Exception("Empty album accepted");
+    }
+    catch (SpotifyException ex) { Check(ex.Message.Contains("is empty"), "empty album does not start playback"); }
+    Check(handler.Remaining == 0, "album resolution and playback do not read tracks or modify playlists");
+
     string playlistLink = "https://open.spotify.com/intl-it/playlist/" + p3 + "?si=example";
     Check(SpotifyTrackLink.TryGetPlaylistId(playlistLink, out var fromPlaylistLink) && fromPlaylistLink == p3 &&
         SpotifyTrackLink.TryGetPlaylistId("spotify:playlist:" + p3, out var fromPlaylistUri) && fromPlaylistUri == p3 &&
@@ -458,7 +531,7 @@ try
     }
 
     ListPage(0, null);
-    handler.Add(HttpMethod.Get, root + "search?type=playlist&limit=10&q=Public%20Rock", (r,b) =>
+    handler.Add(HttpMethod.Get, root + "search?type=playlist,album&limit=10&q=Public%20Rock", (r,b) =>
         Reply(HttpStatusCode.Forbidden, """{"error":{"status":403,"message":"private response contents"}}"""));
     try { await Named("Public Rock"); throw new Exception("Forbidden search accepted"); }
     catch (SpotifyException ex)

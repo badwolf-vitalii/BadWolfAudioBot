@@ -927,6 +927,9 @@ internal static class Program
                 handler.LastBody.Contains("spotify:track:0123456789ABCDEFGHIJKM") &&
                 !handler.LastBody.Contains("context_uri") && handler.PlaylistSearches == searchesBeforeLiked,
                 "remote Liked Songs command reads account library instead of searching playlists");
+            Check(Execute(ChatPlaybackAction.Playlist, playlistName: "The Wall").Contains("album 'The Wall'") &&
+                handler.LastBody.Contains("spotify:album:7777777777777777777777"),
+                "remote playlist command resolves and plays an album as a full native context");
             using var choiceSession = new CancellationTokenSource();
             int beforeChoice = handler.Writes;
             string choicesText = Execute(ChatPlaybackAction.Playlist, playlistName: "Ambiguous Mix", token: choiceSession.Token);
@@ -935,7 +938,8 @@ internal static class Program
                 choicesText.Contains("1. Ambiguous Mix") &&
                 choicesText.Contains("2. Ambiguous Mix") &&
                 choicesText.Contains("https://open.spotify.com/playlist/5555555555555555555555") &&
-                choicesText.Contains("https://open.spotify.com/playlist/6666666666666666666666") &&
+                choicesText.Contains("https://open.spotify.com/album/6666666666666666666666") &&
+                choicesText.Contains("[album]") && choicesText.Contains("Pink Floyd") &&
                 handler.Writes == beforeChoice, "ambiguous result preserves links and returns structured choices without starting playback");
             int searchesBeforeClick = handler.PlaylistSearches;
             var registry = new PlaylistChoiceRegistry();
@@ -943,8 +947,8 @@ internal static class Program
             Check(registry.TryTake(PlaylistChoiceRegistry.ButtonId(choiceKey, 1), 30, 10, out var chosen, out _) &&
                 chosen is not null, "select second search result");
             Check(Execute(ChatPlaybackAction.Playlist, playlistName: chosen!.Playlist.Link, selection: chosen,
-                    token: choiceSession.Token).Contains("playlist 'Ambiguous Mix'") &&
-                handler.LastBody.Contains("spotify:playlist:6666666666666666666666") &&
+                    token: choiceSession.Token).Contains("album 'Ambiguous Mix'") &&
+                handler.LastBody.Contains("spotify:album:6666666666666666666666") &&
                 handler.Writes == beforeChoice + 1 && handler.PlaylistSearches == searchesBeforeClick,
                 "button plays selected full context without another catalog or metadata request");
             var deniedChoice = new PlaylistSelection(offer!.Candidates[0], offer.IsCurrent);
@@ -1006,7 +1010,7 @@ internal static class Program
                 counts.Clear();
                 using (var rows = command.ExecuteReader())
                     while (rows.Read()) counts.Add(rows.GetString(0), rows.GetInt64(1));
-                Check(counts.Count == 3 && counts["accepted"] == 6 && counts["not_found"] == 1 && counts["rejected"] == 1,
+                Check(counts.Count == 3 && counts["accepted"] == 7 && counts["not_found"] == 1 && counts["rejected"] == 1,
                     "live controller records playlist launches and failures separately from individual tracks");
             }
             using var cancelled = new CancellationTokenSource();
@@ -1124,12 +1128,14 @@ internal static class Program
                     body = """{"display_name":"Test account","account_id":"account","id":"owner"}""";
                     break;
                 default:
-                    if (request.Method == HttpMethod.Get && url.StartsWith("https://api.spotify.com/v1/search?type=playlist&", StringComparison.Ordinal))
+                    if (request.Method == HttpMethod.Get && url.StartsWith("https://api.spotify.com/v1/search?type=playlist,album&", StringComparison.Ordinal))
                     {
                         PlaylistSearches++;
                         body = url.Contains("Ambiguous%20Mix", StringComparison.Ordinal)
-                            ? """{"playlists":{"items":[{"id":"5555555555555555555555","name":"Ambiguous Mix","owner":{"id":"public-owner","display_name":"First"}},{"id":"6666666666666666666666","name":"Ambiguous Mix","owner":{"id":"public-owner","display_name":"Second"}}],"next":null}}"""
-                            : """{"playlists":{"items":[{"id":"4444444444444444444444","name":"Public Rock","owner":{"id":"public-owner"}}],"next":null}}""";
+                            ? """{"playlists":{"items":[{"id":"5555555555555555555555","name":"Ambiguous Mix","owner":{"id":"public-owner","display_name":"First"}}],"next":null},"albums":{"items":[{"id":"6666666666666666666666","name":"Ambiguous Mix","artists":[{"name":"Pink Floyd"}],"total_tracks":12,"release_date":"1979"}],"next":null}}"""
+                            : url.Contains("The%20Wall", StringComparison.Ordinal)
+                                ? """{"playlists":{"items":[],"next":null},"albums":{"items":[{"id":"7777777777777777777777","name":"The Wall","artists":[{"name":"Pink Floyd"}],"total_tracks":26}],"next":null}}"""
+                                : """{"playlists":{"items":[{"id":"4444444444444444444444","name":"Public Rock","owner":{"id":"public-owner"}}],"next":null},"albums":{"items":[],"next":null}}""";
                     }
                     else if (request.Method == HttpMethod.Get && url.StartsWith("https://api.spotify.com/v1/search?", StringComparison.Ordinal))
                     {
