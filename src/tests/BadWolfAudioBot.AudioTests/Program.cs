@@ -54,6 +54,7 @@ Check(streamBuffer.Count == 16 && monitorBuffer.Count == 16, "both branches inde
 AudioQualityTests.Run();
 await VoiceUdpDiagnosticsTests.RunAsync();
 await GuardedUdpSocketTests.RunAsync();
+await StreamRecoveryTests.RunAsync();
 SettingsStoreTests.Run();
 
 if (args.Length != 0)

@@ -1017,6 +1017,27 @@ internal static class Program
             cancelled.Cancel();
             Check(Execute(ChatPlaybackAction.Next, token: cancelled.Token).Contains("not available") &&
                 handler.Writes == writes, "ended voice session prevents playback");
+
+            // The chosen Connect device disappears while Spotify is still
+            // authorized. Recovery must not choose an unrelated device or
+            // replay playback, and must preserve the browser/profile.
+            int recoveryWrites = handler.Writes;
+            handler.DeviceResponse = """{"devices":[{"id":"unrelated-phone","name":"Phone","type":"smartphone","is_active":true}]}""";
+            refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => devices.SelectedItem is null && refresh.IsEnabled, TimeSpan.FromSeconds(5),
+                "missing selected Connect device clears the stale selection");
+            int discovery = handler.Devices;
+            handler.DeviceResponse = """{"devices":[{"id":"edge-a","name":"Web Player (Microsoft Edge)","type":"computer"},{"id":"edge-b","name":"Web Player (Microsoft Edge)","type":"computer"}]}""";
+            PumpUntil(() => handler.Devices > discovery && refresh.IsEnabled, TimeSpan.FromSeconds(8),
+                "automatic read-only recovery runs without another playback command");
+            Check(devices.SelectedItem is null && handler.Writes == recoveryWrites,
+                "ambiguous replacement devices are never selected automatically");
+            handler.DeviceResponse = """{"devices":[{"id":"recovered-edge","name":"Web Player (Microsoft Edge)","type":"computer"},{"id":"unrelated-phone","name":"Phone","type":"smartphone","is_active":true}]}""";
+            PumpUntil(() => devices.SelectedItem is BadWolfAudioBot.Spotify.SpotifyDevice recovered &&
+                recovered.Id == "recovered-edge" && refresh.IsEnabled, TimeSpan.FromSeconds(12),
+                "selected Spotify Web Player is automatically recovered after ID rotation");
+            Check(handler.Writes == recoveryWrites && ReferenceEquals(browser.CoreWebView2, core) &&
+                handler.Tokens == 1, "read-only recovery does not change playback, reload browser, or reauthorize");
         }
         finally
         {
@@ -1056,6 +1077,7 @@ internal static class Program
         internal string Repeat = "off";
         internal Action? OnPlayback;
         internal string LastWrite = "", LastBody = "";
+        internal string? DeviceResponse;
         internal Action? OnSearch;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -1072,8 +1094,8 @@ internal static class Program
                     break;
                 case "https://api.spotify.com/v1/me/player/devices" when request.Method == HttpMethod.Get:
                     Devices++;
-                    body = Devices == 1 ? """{"devices":[]}""" :
-                        """{"devices":[{"id":"startup-edge","name":"Web Player (Microsoft Edge)","type":"computer","is_active":false}]}""";
+                    body = DeviceResponse ?? (Devices == 1 ? """{"devices":[]}""" :
+                        """{"devices":[{"id":"startup-edge","name":"Web Player (Microsoft Edge)","type":"computer","is_active":false}]}""");
                     break;
                 case "https://api.spotify.com/v1/me/player" when request.Method == HttpMethod.Get:
                     Playback++;
