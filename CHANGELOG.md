@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.0
+
+### Automatic Discord streaming recovery
+- Restore an explicitly started stream after unexpected gateway, voice or transport failures. Wait for Discord.Net's gateway reconnect and previous relay cleanup before rejoining the original voice channel.
+- Use one cancellable recovery operation with bounded startup deadlines and exponential retry delays of 2–60 seconds. Preserve the selected source, streaming volume, local monitoring settings and streaming-quality profile; never substitute an unrelated channel or audio source.
+- Cancel recovery on intentional Stop streaming, Disconnect bot or application exit. Stop automatic attempts on terminal failures or unsafe teardown, with actionable diagnostics.
+- Display RECOVERING during reconnect attempts and LIVE after relay startup. Log failure causes, retry delays, cancellation and outcomes. Invalidate controls belonging to the previous voice session.
+
+### Spotify Connect recovery
+- Rediscover the previously selected Connect device independently of Discord streaming, including unambiguous device-ID changes. Retry temporary discovery failures with capped backoff and respect Spotify rate limits.
+- Preserve the existing browser profile and authorization. Allow one automatic reload after a renderer exit, but do not reload repeatedly just because a Connect device is missing.
+- Keep discovery read-only: do not replay uncertain playback requests, start unexpected playback or select an unrelated device.
+
+### Verification and upgrade notes
+- Add recovery lifecycle, cancellation, timeout, retry, stale-session and Spotify device-discovery regression tests. Document the [live recovery smoke tests](docs/stream-recovery.md).
+- Recovery applies only to a previously requested stream. Manual Stop, Disconnect and application exit still end streaming.
+- The PCM buffer configuration and pinned voice dependencies are unchanged. The DAVE transition-ID byte-order mismatch is documented separately; it is not established as the cause of the disconnections and is not fixed by this release.
+- No new Spotify permissions or database migration are required for automatic recovery. Actual network-outage and voice/Spotify recovery require a live smoke test; automated tests do not establish listener-side delivery.
+
 ## 0.7.0
 
 ### Telegram and Spotify Liked Songs

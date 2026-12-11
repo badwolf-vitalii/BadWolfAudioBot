@@ -2,7 +2,7 @@
 
 # BadWolfAudioBot
 
-**Version 0.7.0** · Windows x64 · .NET 8 / Visual Studio 2022
+**Version 0.8.0** · Windows x64 · .NET 8 / Visual Studio 2022
 
 A Windows desktop application and Discord bot that streams real-time audio from selected playback devices or applications to Discord voice channels.
 
