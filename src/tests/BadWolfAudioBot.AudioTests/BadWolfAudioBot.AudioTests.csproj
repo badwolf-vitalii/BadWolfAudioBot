@@ -10,6 +10,7 @@
     <Compile Include="../../BadWolfAudioBot/StreamPcmReader.cs" Link="StreamPcmReader.cs" />
     <Compile Include="../../BadWolfAudioBot/AudioFrameTiming.cs" Link="AudioFrameTiming.cs" />
     <Compile Include="../../BadWolfAudioBot/StreamDiagnostics.cs" Link="StreamDiagnostics.cs" />
+    <Compile Include="../../BadWolfAudioBot/StreamRecovery.cs" Link="StreamRecovery.cs" />
     <Compile Include="../../BadWolfAudioBot/NativeVoiceDependencies.cs" Link="NativeVoiceDependencies.cs" />
     <Compile Include="../../BadWolfAudioBot/GuardedUdpSocket.cs" Link="GuardedUdpSocket.cs" />
     <Compile Include="../../BadWolfAudioBot/VoiceUdpDiagnostics.cs" Link="VoiceUdpDiagnostics.cs" />

@@ -29,6 +29,7 @@ public partial class SpotifyPanel : UserControl
     private Task? closeTask;
     private Task? browserInitialization;
     private bool autoFit = true;
+    private bool browserRecoveryReloaded;
     private bool applyingBrowserZoom;
     internal static string BrowserProfilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -210,6 +211,7 @@ public partial class SpotifyPanel : UserControl
                 ProtectedRefreshToken = null, PreferredDeviceId = null,
                 PreferredDeviceName = null, PreferredDeviceType = null
             });
+            deviceRecoveryStop?.Cancel();
             api = null;
             preferredDevice = null;
             automaticRefreshPending = false;
@@ -263,7 +265,7 @@ public partial class SpotifyPanel : UserControl
                 if (browser.IsDocumentPlayingAudio && DeviceBox.SelectedItem is null && !browserNavigating)
                     RequestAutomaticRefresh();
             };
-            browser.ProcessFailed += (_, _) =>
+            browser.ProcessFailed += (_, e) =>
             {
                 if (closing) return;
                 browserNavigating = false;
@@ -271,6 +273,25 @@ public partial class SpotifyPanel : UserControl
                 automaticRefreshPending = false;
                 ApplyDevices([], null);
                 BrowserStatus.Text = "Browser process failed. Reload or restart the app.";
+                DiagnosticLog.Write("Spotify recovery", $"WebView2 process failure: {e.ProcessFailedKind}.");
+                // Only an actual renderer exit permits an automatic reload.
+                // A missing Connect device alone is not evidence that the
+                // current player should be interrupted or its page reloaded.
+                if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited &&
+                    !browserRecoveryReloaded)
+                {
+                    browserRecoveryReloaded = true;
+                    try
+                    {
+                        BrowserStatus.Text = "Web player renderer failed; reloading once…";
+                        browser.Reload();
+                    }
+                    catch (Exception ex)
+                    {
+                        DiagnosticLog.Write("Spotify recovery", "Renderer reload failed: " + ex.GetType().Name);
+                        BrowserStatus.Text = "Browser recovery failed. Use Reload or restart the app.";
+                    }
+                }
                 UpdateControls();
             };
             initialNavigationRequested = true;
@@ -370,6 +391,7 @@ public partial class SpotifyPanel : UserControl
 
     private async void OpenSpotify_Click(object sender, RoutedEventArgs e)
     {
+        browserRecoveryReloaded = false;
         await EnsureBrowserAsync();
         if (!closing) SpotifyBrowser.CoreWebView2?.Navigate("https://open.spotify.com/");
     }
@@ -377,8 +399,17 @@ public partial class SpotifyPanel : UserControl
     private async void ReloadBrowser_Click(object sender, RoutedEventArgs e)
     {
         if (closing) return;
-        if (SpotifyBrowser.CoreWebView2 is null) await EnsureBrowserAsync();
-        else SpotifyBrowser.CoreWebView2.Reload();
+        browserRecoveryReloaded = false;
+        try
+        {
+            if (SpotifyBrowser.CoreWebView2 is null) await EnsureBrowserAsync();
+            else SpotifyBrowser.CoreWebView2.Reload();
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Write("Spotify recovery", "Manual WebView2 reload failed: " + ex.GetType().Name);
+            BrowserStatus.Text = "Web player could not reload. Restart the app.";
+        }
     }
 
     internal void BeginBrowserNavigation(ulong id)
@@ -467,6 +498,7 @@ public partial class SpotifyPanel : UserControl
         }
         finally { updatingDevices = false; }
         UpdateControls();
+        if (selected is null) RequestMissingDeviceRecovery();
     }
 
     private async Task<SpotifyDevice?> RefreshDeviceListAsync(SpotifyApi current, long generation, CancellationToken ct)
@@ -477,7 +509,9 @@ public partial class SpotifyPanel : UserControl
         var previous = preferredDevice;
         current.LogRefreshState(SpotifyBrowser.CoreWebView2?.IsDocumentPlayingAudio, previous);
         var devices = await current.GetDevicesAsync(ct);
+        ct.ThrowIfCancellationRequested();
         EnsureDeviceGeneration(generation);
+        lastDeviceDiscovery = System.Diagnostics.Stopwatch.GetTimestamp();
         var selected = SpotifyDeviceSelection.Resolve(devices, previous);
         // Any audio-start event during this fetch is covered by this discovery.
         automaticRefreshPending = false;
@@ -489,7 +523,12 @@ public partial class SpotifyPanel : UserControl
         return selected;
     }
 
-    private async void Refresh_Click(object sender, RoutedEventArgs e) => await RunAsync(RefreshCoreAsync);
+    private async void Refresh_Click(object sender, RoutedEventArgs e)
+    {
+        blockedRecoveryApi = null;
+        await RunAsync(RefreshCoreAsync);
+        RequestMissingDeviceRecovery();
+    }
 
     private async Task RefreshCoreAsync(CancellationToken ct)
     {
@@ -538,7 +577,10 @@ public partial class SpotifyPanel : UserControl
         voiceToken.ThrowIfCancellationRequested();
         if (closing || api?.HasSession != true) return SpotifyPlayback.Empty;
         if (browserNavigating || DeviceBox.SelectedItem is not SpotifyDevice device)
+        {
+            RequestMissingDeviceRecovery();
             return SpotifyPlayback.Empty;
+        }
         if (busy) return null;
         var current = api;
         long generation = deviceGeneration;
@@ -562,6 +604,16 @@ public partial class SpotifyPanel : UserControl
                     TrackStatus.Text = result.Track is null ? "No current track on the selected device." :
                         result.Playing ? "Now playing" : "Paused";
                 }
+                // A 204 or playback on a different device is not proof that
+                // the selected device is gone. Periodically verify by reading
+                // the actual Connect list, not by starting/resuming music.
+                if (result.Track is null && !closing && !browserNavigating &&
+                    generation == deviceGeneration && ReferenceEquals(api, current) &&
+                    System.Diagnostics.Stopwatch.GetElapsedTime(lastDeviceDiscovery) >= TimeSpan.FromSeconds(30))
+                {
+                    lastDeviceDiscovery = System.Diagnostics.Stopwatch.GetTimestamp();
+                    await RefreshDeviceListAsync(current, generation, timeout.Token);
+                }
             }
             catch (Exception ex) { error = ex; }
         });
@@ -572,7 +624,10 @@ public partial class SpotifyPanel : UserControl
     private void Device_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (!updatingDevices && DeviceBox?.SelectedItem is SpotifyDevice selected)
+        {
             preferredDevice = selected;
+            deviceRecoveryStop?.Cancel();
+        }
         UpdateControls();
     }
 
@@ -1000,7 +1055,11 @@ public partial class SpotifyPanel : UserControl
     {
         closing = true;
         shutdown.Cancel();
-        try { await operation; }
+        try
+        {
+            await operation;
+            await deviceRecoveryTask;
+        }
         finally
         {
             if (api?.HasSession == true && preferredDevice is { } device)

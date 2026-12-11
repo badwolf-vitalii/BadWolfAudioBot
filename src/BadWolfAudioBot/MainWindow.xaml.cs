@@ -23,6 +23,9 @@ public partial class MainWindow : Window
     private DiscordPlaybackCommands? playbackCommands;
     private readonly Dictionary<ulong, DiscordNowPlaying> nowPlayingSessions = new();
     private CancellationTokenSource? streamStop;
+    private RelayAttempt? streamAttempt;
+    private bool recovering, relayCleanupFailed;
+    private string? gatewayRecoveryFatal;
     private AudioRelay? relay;
     private StreamDiagnostics? lastDiagnostics;
     private readonly CancellationTokenSource shutdown = new();
@@ -219,6 +222,10 @@ public partial class MainWindow : Window
         string label, foreground, background;
         if (streamStop?.IsCancellationRequested == true || closing)
             (label, foreground, background) = ("STOPPING", "WarningBrush", "ReviewBadgeBrush");
+        else if (relayCleanupFailed || gatewayRecoveryFatal is not null)
+            (label, foreground, background) = ("FAILED", "WarningBrush", "ReviewBadgeBrush");
+        else if (recovering || streamStop is not null && !online)
+            (label, foreground, background) = ("RECOVERING", "WarningBrush", "ReviewBadgeBrush");
         else if (streaming && online)
             (label, foreground, background) = ("LIVE", "SuccessBrush", "AddedBadgeBrush");
         else if (streamStop is not null || busy)
@@ -239,14 +246,15 @@ public partial class MainWindow : Window
     {
         bool connected = client is not null;
         bool idle = !busy && streamStop is null && !closing;
-        LoginButton.IsEnabled = idle;
+        LoginButton.IsEnabled = !busy && !closing && (connected || streamStop is null);
         LoginButton.Content = connected ? "Disconnect bot" : "Connect bot";
         TokenBox.IsEnabled = ForgetTokenButton.IsEnabled = idle && !connected;
         ServerBox.IsEnabled = ChannelBox.IsEnabled = RefreshChannelsButton.IsEnabled = idle && connected;
         DeviceMode.IsEnabled = SourceBox.IsEnabled = RefreshSourcesButton.IsEnabled = idle;
         StreamQualityBox.IsEnabled = idle;
         WindowMode.IsEnabled = TestWindowAudioButton.IsEnabled = idle && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348);
-        StartButton.IsEnabled = idle && connected && client!.ConnectionState == ConnectionState.Connected;
+        StartButton.IsEnabled = idle && connected && !relayCleanupFailed && gatewayRecoveryFatal is null &&
+            client!.ConnectionState == ConnectionState.Connected;
         StopButton.IsEnabled = streamStop is { IsCancellationRequested: false } && !closing;
         UpdateConnectionBadge();
         UpdateMonitorControls();
@@ -254,12 +262,13 @@ public partial class MainWindow : Window
 
     private async void Login_Click(object sender, RoutedEventArgs e)
     {
-        if (busy || streamStop is not null || closing) return;
-        operation = ToggleConnectionAsync();
+        if (busy || closing || client is null && streamStop is not null) return;
+        Task previous = operation;
+        operation = ToggleConnectionAsync(previous);
         await operation;
     }
 
-    private async Task ToggleConnectionAsync()
+    private async Task ToggleConnectionAsync(Task previous)
     {
         busy = true;
         UpdateControls();
@@ -268,10 +277,18 @@ public partial class MainWindow : Window
         {
             if (client is not null)
             {
+                // Invalidate the streaming intent before awaiting its teardown.
+                // This also cancels a pending backoff or gateway wait.
+                streamStop?.Cancel();
+                UpdateControls();
+                await previous;
                 await DisconnectAsync();
+                relayCleanupFailed = false;
+                gatewayRecoveryFatal = null;
                 StatusText.Text = "Bot disconnected.";
                 return;
             }
+            gatewayRecoveryFatal = null;
             token = TokenBox.Password.Trim();
             if (token.Length == 0) { StatusText.Text = "Enter your Discord bot token."; return; }
             NativeVoiceDependencies.Validate(AppContext.BaseDirectory);
@@ -317,27 +334,67 @@ public partial class MainWindow : Window
                 });
                 return Task.CompletedTask;
             };
-            socket.Disconnected += _ =>
+            socket.Connected += () =>
             {
                 Post(() =>
                 {
                     if (client != socket || closing || busy) return;
-                    streamStop?.Cancel();
                     UpdateControls();
-                    StatusText.Text = "Discord gateway disconnected; streaming stopped.";
+                    if (streamStop is null && gatewayRecoveryFatal is null) StatusText.Text = "Discord gateway connected.";
+                });
+                return Task.CompletedTask;
+            };
+            socket.Disconnected += ex =>
+            {
+                var affected = Volatile.Read(ref streamAttempt);
+                Post(() =>
+                {
+                    if (client != socket || closing || busy) return;
+                    if (DiscordRecoveryFaults.FatalGateway(ex))
+                    {
+                        gatewayRecoveryFatal = $"Discord gateway refused the connection (close {DiscordRecoveryFaults.CloseCode(ex)}). Check the bot token, intents and configuration, then reconnect.";
+                        streaming = recovering = false;
+                        streamStop?.Cancel();
+                        DiagnosticLog.Write("Recovery", gatewayRecoveryFatal);
+                        StatusText.Text = gatewayRecoveryFatal;
+                        UpdateControls();
+                        return;
+                    }
+                    if (streamStop is { IsCancellationRequested: false })
+                    {
+                        if (affected is not null && ReferenceEquals(streamAttempt, affected))
+                            InterruptStreamAttempt(affected, "Discord gateway disconnected: " + (ex?.GetType().Name ?? "connection closed"));
+                        else if (!streaming)
+                            UpdateControls();
+                    }
+                    else if (streamStop is null)
+                    {
+                        UpdateControls();
+                        StatusText.Text = "Discord gateway reconnecting.";
+                    }
                 });
                 return Task.CompletedTask;
             };
             socket.UserVoiceStateUpdated += (user, before, after) =>
             {
+                var affected = Volatile.Read(ref streamAttempt);
                 Post(() =>
                 {
-                    if (client != socket || !streaming || socket.CurrentUser?.Id != user.Id) return;
-                    if (before.VoiceChannel?.Id == activeChannelId && after.VoiceChannel?.Id != activeChannelId)
+                    if (client != socket || !streaming || affected is null ||
+                        !ReferenceEquals(streamAttempt, affected) || affected.Token.IsCancellationRequested ||
+                        socket.CurrentUser?.Id != user.Id || streamStop?.IsCancellationRequested != false) return;
+                    if (before.VoiceChannel?.Id != activeChannelId || after.VoiceChannel?.Id == activeChannelId) return;
+                    // Respect an external move to a different channel rather
+                    // than fighting the operator/moderator. A lost voice state
+                    // during a connection failure is recoverable.
+                    if (after.VoiceChannel is not null && socket.ConnectionState == ConnectionState.Connected)
                     {
-                        streamStop?.Cancel();
-                        StatusText.Text = "Bot left the selected voice channel. Stopping…";
+                        streamStop.Cancel();
+                        streaming = false;
+                        StatusText.Text = "Bot was moved to a different voice channel. Stopping.";
+                        UpdateControls();
                     }
+                    else InterruptStreamAttempt(affected, "Bot lost its selected voice channel.");
                 });
                 return Task.CompletedTask;
             };
@@ -442,12 +499,13 @@ public partial class MainWindow : Window
             var guild = socket.GetGuild(guildId);
             var caller = guild?.GetUser(interaction.User.Id);
             return ChatPlaybackAccess.IsAllowed(DiscordCommandsEnabled.IsChecked == true,
-                streaming && streamStop is { IsCancellationRequested: false },
+                streaming && streamStop is { IsCancellationRequested: false } &&
+                streamAttempt is { Token.IsCancellationRequested: false },
                 (ServerBox.SelectedItem as SocketGuild)?.Id, guildId, activeChannelId,
                 guild?.CurrentUser?.VoiceChannel?.Id, caller?.VoiceChannel?.Id, caller?.IsBot != false);
         }
 
-        if (!Allowed() || streamStop is null)
+        if (!Allowed() || streamAttempt is null)
             return Task.FromResult<ChatPlaybackReply>("Playback commands must be enabled in BadWolfAudioBot. Join the bot's active voice channel first.");
         // Volume is relay-local and does not require Spotify authorization.
         // The dispatcher serializes updates with the desktop slider.
@@ -470,7 +528,7 @@ public partial class MainWindow : Window
             playlistOwner = identity with { UserId = targetId, Username = target.Username,
                 DisplayName = guildUser?.DisplayName ?? target.Username };
         }
-        return spotifyPanel.ExecuteChatCommandAsync(request, Allowed, streamStop.Token, identity, playlistOwner);
+        return spotifyPanel.ExecuteChatCommandAsync(request, Allowed, streamAttempt.Token, identity, playlistOwner);
     }
 
     internal string ApplyStreamVolumeCommand(ChatPlaybackRequest request)
@@ -610,7 +668,8 @@ public partial class MainWindow : Window
 
     private async void Start_Click(object sender, RoutedEventArgs e)
     {
-        if (busy || streamStop is not null || closing || client?.ConnectionState != ConnectionState.Connected) return;
+        if (busy || streamStop is not null || closing || relayCleanupFailed || gatewayRecoveryFatal is not null ||
+            client?.ConnectionState != ConnectionState.Connected) return;
         if (SourceBox.SelectedItem is not AudioSource source || ChannelBox.SelectedItem is not SocketVoiceChannel channel)
         {
             StatusText.Text = "Select an audio source and a voice channel first.";
@@ -629,27 +688,9 @@ public partial class MainWindow : Window
         if (source.IsDevice && MessageBox.Show(this,
             "All audio played on this device may be transmitted, including private calls and notifications. Start sharing it?",
             "Share playback device", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        // A WPF window's owner PID is not necessarily the root of its
-        // embedded browser's rendering processes. Resolve the app-owned
-        // browser at start time, never from a global list of msedge processes.
-        if (!source.IsDevice && source.ProcessId == Environment.ProcessId &&
-            source.Window == new WindowInteropHelper(this).Handle)
-        {
-            try
-            {
-                if (spotifyPanel.GetEmbeddedBrowserProcessId() is not int browserPid)
-                {
-                    StatusText.Text = "Open the embedded browser tab and wait until it loads before selecting BadWolfAudioBot.";
-                    return;
-                }
-                source = source.WithCaptureRoot(browserPid);
-            }
-            catch (Exception ex)
-            {
-                StatusText.Text = $"Embedded browser audio source unavailable: {ex.Message}";
-                return;
-            }
-        }
+        // The confirmation dialog pumps the dispatcher; recheck intent after it closes.
+        if (busy || closing || streamStop is not null || relayCleanupFailed || gatewayRecoveryFatal is not null ||
+            client?.ConnectionState != ConnectionState.Connected) return;
         operation = StreamAsync(source, channel, localOutput);
         await operation;
     }
@@ -700,74 +741,179 @@ public partial class MainWindow : Window
         0 => 100, 1 => 250, 3 => 1000, _ => StreamBufferProfile.DefaultMs
     };
 
+    private void InterruptStreamAttempt(RelayAttempt attempt, string reason)
+    {
+        if (!ReferenceEquals(streamAttempt, attempt) || attempt.Token.IsCancellationRequested) return;
+        recovering = true;
+        streaming = false;
+        attempt.Interrupt(reason);
+        DiagnosticLog.Write("Recovery", reason);
+        StatusText.Text = "Connection lost. Recovering the audio relay…";
+        UpdateControls();
+    }
+
+    private AudioSource ResolveRecoverySource(AudioSource original)
+    {
+        if (original.IsDevice)
+        {
+            if (!AudioSource.Devices().Any(x => x.DeviceId == original.DeviceId))
+                throw new RelayRecoveryException("Selected capture endpoint is unavailable.");
+            return original;
+        }
+        // Never substitute a process with a similar name/title or reused PID.
+        if (!original.IsSameWindow())
+            throw new InvalidOperationException("The selected window or process closed. Select a source and start again.");
+        if (original.ProcessId == Environment.ProcessId && original.Window == new WindowInteropHelper(this).Handle)
+        {
+            if (spotifyPanel.GetEmbeddedBrowserProcessId() is not int browserPid)
+                throw new RelayRecoveryException("The embedded browser audio process is unavailable.");
+            try { return original.WithCaptureRoot(browserPid); }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            { throw new RelayRecoveryException("The embedded browser audio process is restarting.", ex); }
+        }
+        return original;
+    }
+
     private async Task StreamAsync(AudioSource source, SocketVoiceChannel channel, AudioSource? localOutput)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
         streamStop = stop;
-        var activeRelay = relay = new AudioRelay
-        {
-            Volume = VolumeSlider.Value / 100,
-            LocalVolume = LocalVolumeSlider.Value / 100,
-            BufferTargetMs = SelectedStreamBufferMs,
-            NetworkMonitor = voiceUdpMonitor
-        };
+        var socket = client!;
+        ulong guildId = channel.Guild.Id, channelId = channel.Id;
+        int bufferMs = SelectedStreamBufferMs;
+        recovering = false;
         lastDiagnostics = null;
         StreamDiagnosticsText.Text = "Waiting for audio capture…";
-        LocalMonitorStatus.Text = localOutput is null ? "" : "Starting local monitor…";
-        activeChannelId = channel.Id;
+        activeChannelId = channelId;
         UpdateControls();
-        StatusText.Text = $"Connecting to #{channel.Name}…";
-        Task metadata = Task.CompletedTask;
         try
         {
-            await RestoreNowPlayingAsync();
-            stop.Token.ThrowIfCancellationRequested();
-            await activeRelay.RunAsync(source, channel, () =>
+            await StreamRecovery.RunAsync(async attempt =>
             {
-                streaming = true;
-                UpdateControls();
-                StatusText.Text = $"LIVE • #{channel.Name} • {source.Label}";
-                if (client is { } socket)
+                Volatile.Write(ref streamAttempt, attempt);
+                AudioRelay? activeRelay = null;
+                AudioSource? capture = null;
+                Task metadata = Task.CompletedTask;
+                try
                 {
-                    if (!nowPlayingSessions.TryGetValue(channel.Guild.Id, out var presentation))
+                    attempt.Token.ThrowIfCancellationRequested();
+                    if (!ReferenceEquals(client, socket))
+                        throw new InvalidOperationException("The Discord bot connection changed. Start streaming again.");
+                    // Discord.Net owns gateway reconnect/resume; never invoke
+                    // Login/Start or join a voice channel while it is offline.
+                    if (socket.ConnectionState != ConnectionState.Connected)
+                        throw new RelayRecoveryException("Waiting for Discord gateway to reconnect.");
+                    var guild = socket.GetGuild(guildId);
+                    var target = guild?.GetVoiceChannel(channelId);
+                    if (target is null || target is SocketStageChannel || guild?.CurrentUser is null)
+                        throw new RelayRecoveryException("Original Discord voice channel is not available.");
+                    var permissions = guild.CurrentUser.GetPermissions(target);
+                    if (!permissions.Connect || !permissions.Speak)
+                        throw new InvalidOperationException("Discord Connect or Speak permission is missing for the selected channel.");
+
+                    capture = ResolveRecoverySource(source);
+                    activeRelay = relay = new AudioRelay
                     {
-                        presentation = new DiscordNowPlaying(socket, channel.Guild);
-                        nowPlayingSessions.Add(channel.Guild.Id, presentation);
-                    }
-                    metadata = MonitorNowPlayingAsync(presentation, stop.Token);
+                        Volume = VolumeSlider.Value / 100,
+                        LocalVolume = LocalVolumeSlider.Value / 100,
+                        BufferTargetMs = bufferMs,
+                        NetworkMonitor = voiceUdpMonitor
+                    };
+                    LocalMonitorStatus.Text = localOutput is null ? "" : "Starting local monitor…";
+                    StatusText.Text = (recovering ? "Recovering " : "Connecting to ") + "#" + target.Name + "…";
+                    UpdateControls();
+                    await RestoreNowPlayingAsync();
+                    attempt.Token.ThrowIfCancellationRequested();
+                    await activeRelay.RunAsync(capture, target, () =>
+                    {
+                        attempt.MarkLive();
+                        recovering = false;
+                        streaming = true;
+                        UpdateControls();
+                        StatusText.Text = $"LIVE • #{target.Name} • {source.Label}";
+                        DiagnosticLog.Write("Recovery", $"Audio relay live in channel {channelId}.");
+                        if (!nowPlayingSessions.TryGetValue(guildId, out var presentation))
+                        {
+                            presentation = new DiscordNowPlaying(socket, guild);
+                            nowPlayingSessions.Add(guildId, presentation);
+                        }
+                        metadata = MonitorNowPlayingAsync(presentation, attempt.Token);
+                    }, attempt.Token, localOutput, message => Post(() =>
+                    {
+                        if (!closing && ReferenceEquals(relay, activeRelay))
+                            LocalMonitorStatus.Text = message;
+                    }), stopping: () =>
+                    {
+                        // Revoke voice-session commands before disposing the
+                        // sender, rather than after slow transport cleanup.
+                        streaming = false;
+                        attempt.End();
+                        if (!stop.IsCancellationRequested)
+                        {
+                            recovering = true;
+                            StatusText.Text = "Audio relay ended; completing teardown before recovery…";
+                        }
+                        UpdateControls();
+                    });
                 }
-            }, stop.Token, localOutput, message => Post(() =>
+                catch (Exception ex) when (ex is not RelayCleanupException && !stop.IsCancellationRequested &&
+                    (attempt.Interruption is not null || socket.ConnectionState != ConnectionState.Connected))
+                {
+                    throw new RelayRecoveryException(attempt.Interruption ?? "Discord gateway disconnected during the voice attempt.", ex);
+                }
+                catch (Exception ex) when (ex is not RelayCleanupException &&
+                    capture is { IsDevice: false, CaptureRootId: > 0 } &&
+                    source.ProcessId == Environment.ProcessId && source.IsSameWindow() && !capture.IsSameWindow() &&
+                    !stop.IsCancellationRequested)
+                {
+                    throw new RelayRecoveryException("Embedded browser audio process was replaced.", ex);
+                }
+                finally
+                {
+                    streaming = false;
+                    attempt.End();
+                    Volatile.Write(ref streamAttempt, null);
+                    UpdateControls();
+                    try { await metadata; }
+                    catch (OperationCanceledException) when (attempt.Token.IsCancellationRequested) { }
+                    catch (Exception ex) { DiagnosticLog.Write("Now playing", $"Monitor stopped: {ex.GetType().Name}."); }
+                    if (socket.ConnectionState == ConnectionState.Connected)
+                        await RestoreNowPlayingAsync();
+                    relay = null;
+                    LevelBar.Value = 0;
+                    if (activeRelay?.Diagnostics is { } snapshot)
+                    {
+                        lastDiagnostics = snapshot;
+                        StreamDiagnosticsText.Text = "Last session · " + snapshot.ToDisplayString();
+                    }
+                    LocalMonitorStatus.Text = localOutput is null ? "" : "Local monitoring stopped.";
+                }
+            }, (number, delay, reason) =>
             {
-                if (!closing && ReferenceEquals(relay, activeRelay))
-                    LocalMonitorStatus.Text = message;
-            }));
-            StatusText.Text = "Streaming stopped.";
+                recovering = true;
+                string message = $"Recovery attempt {number}: {reason} Retrying in {delay.TotalSeconds:0}s.";
+                StatusText.Text = message;
+                DiagnosticLog.Write("Recovery", message);
+                UpdateControls();
+            }, stop.Token);
+            StatusText.Text = gatewayRecoveryFatal ?? "Streaming stopped.";
+            DiagnosticLog.Write("Recovery", "Streaming intent cancelled; no further recovery.");
         }
         catch (Exception ex)
         {
-            DiagnosticLog.Write("Streaming", ex.ToString());
-            StatusText.Text = $"Streaming failed: {ex.Message}\nLog: {DiagnosticLog.FilePath}";
+            if (ex is RelayCleanupException) relayCleanupFailed = true;
+            DiagnosticLog.Write("Streaming", ex.ToString(), TokenBox.Password);
+            string message = TokenBox.Password.Length == 0 ? ex.Message :
+                ex.Message.Replace(TokenBox.Password, "[redacted]", StringComparison.Ordinal);
+            StatusText.Text = $"Streaming failed: {message}\nLog: {DiagnosticLog.FilePath}";
         }
         finally
         {
-            streaming = false;
-            stop.Cancel();
-            // Wait for the final in-flight metadata update before restoring.
-            try { await metadata; }
-            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-            catch (Exception ex) { DiagnosticLog.Write("Now playing", $"Monitor stopped: {ex.GetType().Name}."); }
-            await RestoreNowPlayingAsync();
+            streaming = recovering = false;
             activeChannelId = null;
             relay = null;
             streamStop = null;
             LevelBar.Value = 0;
-            if (activeRelay.Diagnostics is { } snapshot)
-            {
-                lastDiagnostics = snapshot;
-                StreamDiagnosticsText.Text = "Last session · " + snapshot.ToDisplayString();
-            }
-            else StreamDiagnosticsText.Text = "No audio statistics available.";
-            LocalMonitorStatus.Text = localOutput is null ? "" : "Local monitoring stopped.";
             UpdateControls();
         }
     }

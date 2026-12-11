@@ -23,7 +23,7 @@ internal sealed class AudioRelay
 
     // Called from the UI thread: process-loopback activation is asynchronous.
     public async Task RunAsync(AudioSource source, SocketVoiceChannel channel, Action connected, CancellationToken stop,
-        AudioSource? localOutput = null, Action<string>? monitorStatus = null)
+        AudioSource? localOutput = null, Action<string>? monitorStatus = null, Action? stopping = null)
     {
         if (!source.IsDevice && (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348) || !source.IsSameWindow()))
             throw new InvalidOperationException("Application capture requires a supported Windows build and a still-open selected window.");
@@ -47,7 +47,10 @@ internal sealed class AudioRelay
         {
             disconnected.TrySetResult();
             if (!ct.IsCancellationRequested)
-                Fail(ex ?? new InvalidOperationException("Discord voice disconnected."));
+                Fail(DiscordRecoveryFaults.FatalVoice(ex)
+                    ? new InvalidOperationException($"Discord voice refused the connection (close {DiscordRecoveryFaults.CloseCode(ex)}). Check the voice dependencies and configuration.", ex)
+                    : new RelayRecoveryException("Discord voice disconnected" +
+                        (ex is null ? "." : ": " + ex.GetType().Name + "."), ex));
             return Task.CompletedTask;
         }
         try
@@ -55,11 +58,24 @@ internal sealed class AudioRelay
             ct.ThrowIfCancellationRequested();
             NetworkMonitor?.Reset();
             DiagnosticLog.Write("Voice", $"Connecting to voice channel {channel.Id}.");
-            voice = await channel.ConnectAsync(selfDeaf: true);
+            // ConnectAsync has no cancellation-token overload. Await the
+            // library's own bounded handshake and cleanup; abandoning it with
+            // WaitAsync would allow a late join to race the next attempt.
+            try { voice = await channel.ConnectAsync(selfDeaf: true); }
+            catch (Discord.Net.HttpException ex) when (ex.HttpCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.NotFound)
+            { throw new InvalidOperationException("Discord refused access to the selected voice channel.", ex); }
+            catch (Exception ex) when (DiscordRecoveryFaults.FatalVoice(ex))
+            { throw new InvalidOperationException($"Discord voice refused the connection (close {DiscordRecoveryFaults.CloseCode(ex)}). Check the voice dependencies and configuration.", ex); }
+            catch (Exception ex) when (!ct.IsCancellationRequested &&
+                (ex is TimeoutException or OperationCanceledException or System.IO.IOException or
+                    System.Net.Http.HttpRequestException or System.Net.Sockets.SocketException or
+                    System.Net.WebSockets.WebSocketException or Discord.Net.WebSocketClosedException ||
+                    ex is Discord.Net.HttpException http && ((int)http.HttpCode >= 500 || (int)http.HttpCode == 429)))
+            { throw new RelayRecoveryException("Voice connection failed: " + ex.GetType().Name + ".", ex); }
             voice.Disconnected += OnDisconnected;
             ct.ThrowIfCancellationRequested();
             if (voice.ConnectionState != ConnectionState.Connected)
-                throw new InvalidOperationException("Discord voice is not connected.");
+                throw new RelayRecoveryException("Discord voice is not connected.");
             if (!source.IsSameWindow())
                 throw new InvalidOperationException("Selected window or audio process has closed.");
             if (!source.IsDevice)
@@ -70,12 +86,15 @@ internal sealed class AudioRelay
                 try { WasapiCaptureSession.Run(source, buffer, ready, ct, monitorBuffer); }
                 catch (Exception ex)
                 {
-                    if (!ct.IsCancellationRequested) Fail(ex);
-                    ready.TrySetException(ex);
+                    Exception fault = source.IsDevice && ex is System.Runtime.InteropServices.COMException com &&
+                        unchecked((uint)com.HResult) is 0x88890004 or 0x88890026 or 0x80070490
+                        ? new RelayRecoveryException("Selected capture endpoint was invalidated.", ex) : ex;
+                    if (!ct.IsCancellationRequested) Fail(fault);
+                    ready.TrySetException(fault);
                 }
                 finally { ready.TrySetCanceled(ct); }
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            await ready.Task;
+            await ready.Task.WaitAsync(ct);
             ct.ThrowIfCancellationRequested();
             if (localOutput is not null && monitorBuffer is not null)
             {
@@ -156,7 +175,7 @@ internal sealed class AudioRelay
                     {
                         waiter.WaitUntil(deadline.Next);
                         if (activeVoice.ConnectionState != ConnectionState.Connected)
-                            throw new InvalidOperationException("Discord voice disconnected.");
+                            throw new RelayRecoveryException("Discord voice disconnected.");
                         ct.ThrowIfCancellationRequested();
                         var timing = deadline.Advance(Stopwatch.GetTimestamp());
                         double lateMs = timing.LateTicks * (1000.0 / Stopwatch.Frequency);
@@ -170,7 +189,12 @@ internal sealed class AudioRelay
                         // worker, never on the WPF dispatcher. This keeps MMCSS
                         // and the monotonic timer on one thread and guarantees
                         // there are no concurrent writes to the Opus stream.
-                        output.WriteAsync(frame, 0, frame.Length, ct).GetAwaiter().GetResult();
+                        try { output.WriteAsync(frame, 0, frame.Length, ct).GetAwaiter().GetResult(); }
+                        catch (Exception ex) when (!ct.IsCancellationRequested &&
+                            (activeVoice.ConnectionState != ConnectionState.Connected ||
+                             ex is System.IO.IOException or System.Net.Sockets.SocketException or System.Net.WebSockets.WebSocketException or
+                                 TimeoutException or ObjectDisposedException or OperationCanceledException))
+                        { throw new RelayRecoveryException("Discord audio send failed: " + ex.GetType().Name + ".", ex); }
                         maxSendMs = Math.Max(maxSendMs, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                         if (++framesSent % 10 == 0) Publish();
                     }
@@ -179,10 +203,15 @@ internal sealed class AudioRelay
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        catch (Exception ex) { DiagnosticLog.Write("Voice", ex.ToString()); throw; }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Write("Voice", "Relay fault: " + ex.GetType().Name);
+            Interlocked.CompareExchange(ref failure, ex, null);
+        }
         finally
         {
             session.Cancel();
+            stopping?.Invoke();
             Volatile.Write(ref peak, 0);
             if (capture is not null) await capture;
             if (monitor is not null) await monitor;
@@ -213,20 +242,22 @@ internal sealed class AudioRelay
                     if (ReferenceEquals(channel.Guild.AudioClient, voice))
                     {
                         bool wait = voice.ConnectionState != ConnectionState.Disconnected;
-                        await voice.StopAsync();
+                        await voice.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
                         if (wait)
                             await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(10));
                     }
                 }
                 catch (Exception ex)
                 {
-                    DiagnosticLog.Write("Voice cleanup", ex.ToString());
-                    Interlocked.CompareExchange(ref failure, ex, null);
+                    DiagnosticLog.Write("Voice cleanup", "Voice teardown failed: " + ex.GetType().Name);
+                    // If cleanup cannot be proven complete, fail closed. No
+                    // new sender or voice join can overlap this stale client.
+                    failure = new RelayCleanupException("Voice cleanup failed. Disconnect the bot before starting again.", ex);
                 }
                 finally { voice.Disconnected -= OnDisconnected; }
                 DiagnosticLog.Write("Voice", "Streaming session ended.");
             }
         }
-        if (failure is not null) throw new InvalidOperationException(failure.Message, failure);
+        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 }
